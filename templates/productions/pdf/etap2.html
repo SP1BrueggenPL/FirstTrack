@@ -122,7 +122,7 @@
     <td class="check">{% if p.status == 'tak' %}<span class="chk">✓</span>{% endif %}</td>
     <td class="check">{% if p.status == 'nie' %}<span class="unchk">✗</span>{% endif %}</td>
     <td class="check">{% if p.status == 'nd' %}<span class="nd-mark">–</span>{% endif %}</td>
-    <td class="uwagi">{{ p.uwagi|default:"" }}</td>
+    <td class="uwagi">{{ p.uwagi|default:"" }}{% if p.photo_data_uri %}<br><img src="{{ p.photo_data_uri }}" style="max-height:40px;max-width:60px;">{% endif %}</td>
     <td class="korekta">{{ p.korekta|default:"" }}</td>
     <td class="kto">{{ p.kto|default:"" }}</td>
     <td class="kiedy">{{ p.kiedy|default:"" }}</td>

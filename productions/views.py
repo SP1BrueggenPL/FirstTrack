@@ -5,6 +5,9 @@ import logging
 import re
 from .pdf_views import pdf_etap1, pdf_etap2, pdf_etap3
 from django.core.cache import cache
+from django.core.paginator import Paginator
+from django.core.files.storage import default_storage
+from django.db.models import Q
 from django.shortcuts import render, get_object_or_404, redirect
 from django.urls import reverse
 from django.contrib import messages
@@ -20,7 +23,7 @@ from django.views.decorators.http import require_POST
 from django.contrib.auth.decorators import login_required
 
 from .models import (
-    FirstProduction, ChecklistBefore, ChecklistAfter, PostReleaseChecklist,
+    FirstProduction, ChecklistBefore, ChecklistAfter, PostReleaseChecklist, ProductionPhoto,
     EmailLog, EmailSettings, UserProfile, NotificationRecipient, DEPT_CHOICES, ITEM_STATUS,
 )
 from .forms import (
@@ -735,6 +738,9 @@ CHECKLIST_BEFORE_ROW_FIELDS = [
     (['collective_label_status', 'collective_label_uwagi'], ['SD']),
     (['date_format_status', 'date_format_uwagi'], ['SD']),
     (['bom_set_status', 'bom_set_uwagi'], ['QA']),
+    (['ean_etykieta_status', 'ean_etykieta_uwagi'], ['SD']),
+    (['ean_karton_status', 'ean_karton_uwagi'], ['SD']),
+    (['etykieta_umk_status', 'etykieta_umk_uwagi'], ['SD']),
     (['planned_yield_kg', 'planned_yield_takty'], ['PP', 'RD']),
     (['additional_samples_status', 'additional_samples_count', 'additional_samples_uwagi'], ['SD']),
 ]
@@ -778,7 +784,8 @@ for _field_names, _allowed_depts in CHECKLIST_BEFORE_ROW_FIELDS:
 CHECKLIST_BEFORE_STATUS_FIELDS = [
     'order_updated_status', 'pwpr_status', 'analysis_form_status', 'zero_sample_status',
     'production_card_status', 'machine_suitable_status', 'packaging_layout_status',
-    'collective_label_status', 'date_format_status', 'bom_set_status', 'additional_samples_status',
+    'collective_label_status', 'date_format_status', 'bom_set_status',
+    'ean_etykieta_status', 'ean_karton_status', 'etykieta_umk_status', 'additional_samples_status',
 ]
 
 
@@ -1370,7 +1377,7 @@ def checklist_after_packaging(request, pk):
         form         = ChecklistAfterPackagingForm(request.POST, request.FILES, instance=instance,
                                                      production=prod, user=request.user)
         _lock_sig_fields_to_person(form, request.user, all_sigs)
-        packaging_fs = PackagingItemFormSet(request.POST, queryset=instance.packaging_items.all(), prefix='packaging')
+        packaging_fs = PackagingItemFormSet(request.POST, request.FILES, queryset=instance.packaging_items.all(), prefix='packaging')
         if form.is_valid() and packaging_fs.is_valid():
             ca = form.save(commit=False)
             if 'complete' in request.POST and not all(
@@ -1621,6 +1628,62 @@ def production_delete(request, pk):
     prod.delete()
     messages.success(request, f'Produkcja „{name}" została usunięta.')
     return redirect('dashboard')
+
+
+# ──────────────────────────────────────────────
+# Galeria zdjęć
+# ──────────────────────────────────────────────
+
+@login_required
+def photo_gallery(request):
+    """Galeria wszystkich zdjęć zapisanych w aplikacji - wpis powstaje w
+    chwili zapisu zdjęcia (patrz _archive_production_photo w models.py), więc
+    obejmuje też zdjęcia z produkcji, które zostały później usunięte."""
+    photos = ProductionPhoto.objects.select_related('production')
+
+    kind = request.GET.get('kind', '')
+    if kind:
+        photos = photos.filter(kind=kind)
+    year = request.GET.get('year', '')
+    if year.isdigit():
+        photos = photos.filter(production_date__year=int(year))
+    query = request.GET.get('q', '').strip()
+    if query:
+        photos = photos.filter(
+            Q(sap_zlecenie__icontains=query) | Q(product_name__icontains=query)
+        )
+
+    page = Paginator(photos, 48).get_page(request.GET.get('page'))
+    return render(request, 'productions/photo_gallery.html', {
+        'page': page,
+        'current_kind': kind,
+        'current_year': year,
+        'current_q': query,
+        'kind_choices': ProductionPhoto.KIND_CHOICES,
+        'years': sorted(
+            {d.year for d in ProductionPhoto.objects.exclude(production_date=None)
+                                              .values_list('production_date', flat=True)},
+            reverse=True,
+        ),
+    })
+
+
+@require_POST
+@login_required
+def gallery_photo_delete(request, pk):
+    """Jedyny sposób na trwałe usunięcie zdjęcia z galerii - tylko admin."""
+    if not request.user.is_staff:
+        messages.error(request, 'Usuwanie zdjęć z galerii jest dostępne tylko dla administratora.')
+        return redirect('photo_gallery')
+    photo = get_object_or_404(ProductionPhoto, pk=pk)
+    name = photo.image.name
+    photo.delete()
+    try:
+        default_storage.delete(name)
+    except Exception:
+        logger.warning('Nie udało się usunąć pliku %s z dysku (wpis w galerii już usunięty).', name)
+    messages.success(request, 'Zdjęcie zostało usunięte z galerii.')
+    return redirect(request.META.get('HTTP_REFERER') or 'photo_gallery')
 
 
 # ──────────────────────────────────────────────

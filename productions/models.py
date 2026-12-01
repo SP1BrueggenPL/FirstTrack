@@ -234,6 +234,12 @@ class ChecklistBefore(models.Model):
     date_format_uwagi     = models.TextField(blank=True)
     bom_set_status        = models.CharField(max_length=3, choices=ITEM_STATUS, blank=True)
     bom_set_uwagi         = models.TextField(blank=True)
+    ean_etykieta_status   = models.CharField('EAN - etykieta', max_length=3, choices=ITEM_STATUS, blank=True)
+    ean_etykieta_uwagi    = models.TextField(blank=True)
+    ean_karton_status     = models.CharField('EAN - karton', max_length=3, choices=ITEM_STATUS, blank=True)
+    ean_karton_uwagi      = models.TextField(blank=True)
+    etykieta_umk_status   = models.CharField('Etykieta UMK', max_length=3, choices=ITEM_STATUS, blank=True)
+    etykieta_umk_uwagi    = models.TextField(blank=True)
     planned_yield_kg      = models.CharField('Planowana wydajność kg/h', max_length=50, blank=True)
     planned_yield_takty   = models.CharField('Takty', max_length=50, blank=True)
     additional_samples_status = models.CharField(max_length=3, choices=ITEM_STATUS, blank=True)
@@ -351,11 +357,26 @@ class ChecklistAfter(models.Model):
     def __str__(self):
         return f"Checklista po – {self.production}"
 
+    # Pola ze zdjęciem na tym modelu - przy każdym zapisie, w którym pole
+    # faktycznie się zmieniło, zdjęcie trafia też do galerii aplikacji (patrz
+    # _archive_production_photo niżej) - "rodzaj" używany tam do opisu wpisu.
+    _PHOTO_FIELDS = {
+        'photo_sl': 'sl', 'photo_1': 'extra', 'photo_2': 'extra',
+        'photo_3': 'extra', 'photo_4': 'extra',
+    }
+
     def save(self, *args, **kwargs):
         is_new = self.pk is None
+        old_values = {}
+        if not is_new:
+            old_values = type(self).objects.filter(pk=self.pk).values(*self._PHOTO_FIELDS).first() or {}
         super().save(*args, **kwargs)
         if is_new:
             self._create_default_params()
+        for field, kind in self._PHOTO_FIELDS.items():
+            value = getattr(self, field)
+            if value and value.name != old_values.get(field):
+                _archive_production_photo(self.production, kind, value)
 
     def _create_default_params(self):
         for key, _ in SensoryParam.PARAM_CHOICES:
@@ -387,15 +408,28 @@ class SensoryParam(models.Model):
 
 
 class PackagingItem(models.Model):
+    # Logo/Skład receptury/Wypełnienie usunięte z checklisty (oznaczone "Do
+    # usunięcia" w zaktualizowanym formularzu CD-00002055) - patrz migracja
+    # danych, która kasuje istniejące wiersze tych pozycji. EAN rozbite na 3
+    # osobne pozycje (folia/etykieta/karton), podobnie jak w checkliście
+    # przed produkcją (patrz ChecklistBefore.ean_*).
     ITEM_CHOICES = [
-        ('ean',            'EAN'),
-        ('etykieta_umk',   'Etykieta UMK'),
-        ('zdjecie_produkt','Zdjęcie + Produkt'),
-        ('zamkniecie',     'Zamknięcie'),
-        ('logo',           'Logo (aktualne, poprawne)'),
-        ('sklad_receptury','Skład receptury'),
-        ('mhd_pd',         'MHD Druck / PD Druck'),
-        ('wypelnienie',    'Wypełnienie'),
+        ('zgodny_wzorcowa', 'Czy pakowany produkt jest zgodny z próbką wzorcową'),
+        ('zgodny_protokol', 'Czy produkt jest zgodny z protokołem analizy'),
+        ('etykieta_umk',    'Etykieta UMK'),
+        ('sap_folia',       'Nr SAP - folia'),
+        ('sap_kartonik',    'Nr SAP - kartonik'),
+        ('sap_kubeczek',    'Nr SAP - kubeczek'),
+        ('sap_wieko',       'Nr SAP - wieko'),
+        ('sap_platynka',    'Nr SAP - platynka'),
+        ('sap_etykieta',    'Nr SAP - etykieta'),
+        ('sap_toper',       'Nr SAP - toper'),
+        ('ean_folia',       'EAN - folia'),
+        ('ean_etykieta',    'EAN - etykieta'),
+        ('ean_karton',      'EAN - karton'),
+        ('zdjecie_produkt', 'Zdjęcie + Produkt'),
+        ('zamkniecie',      'Zamknięcie opakowania (szczelność/zgrzewy)'),
+        ('mhd_pd',          'Data minimalnej trwałości (BBD)'),
     ]
     checklist = models.ForeignKey(ChecklistAfter, on_delete=models.CASCADE, related_name='packaging_items')
     item   = models.CharField(max_length=30, choices=ITEM_CHOICES)
@@ -404,9 +438,19 @@ class PackagingItem(models.Model):
     korekta = models.TextField(blank=True)
     kto    = models.CharField(max_length=100, blank=True)
     kiedy  = models.CharField(max_length=100, blank=True)
+    # Tylko dla pozycji "Zdjęcie + Produkt" - pozostałe wiersze go nie używają.
+    photo  = models.ImageField(upload_to='packaging_item_photos/', blank=True, null=True)
 
     class Meta:
         ordering = ['id']
+
+    def save(self, *args, **kwargs):
+        old_name = None
+        if self.pk:
+            old_name = type(self).objects.filter(pk=self.pk).values_list('photo', flat=True).first()
+        super().save(*args, **kwargs)
+        if self.photo and self.photo.name != old_name:
+            _archive_production_photo(self.checklist.production, 'product', self.photo)
 
 
 # ──────────────────────────────────────────────────────────
@@ -430,6 +474,54 @@ class PostReleaseChecklist(models.Model):
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+
+# ──────────────────────────────────────────────────────────
+# Galeria zdjęć - niezależna od cyklu życia produkcji/checklisty
+# ──────────────────────────────────────────────────────────
+
+class ProductionPhoto(models.Model):
+    """Galeria wszystkich zdjęć zapisanych w aplikacji - wpis powstaje
+    automatycznie w chwili zapisu zdjęcia (patrz _archive_production_photo
+    niżej), wskazuje TEN SAM plik co oryginalne pole (bez kopii). Usunięcie
+    produkcji nie kasuje wpisu ani pliku - zdjęcie znika z galerii dopiero po
+    jawnym usunięciu (patrz gallery_photo_delete w views.py)."""
+    KIND_CHOICES = [
+        ('sl',     'Sprzedaż Lubeck'),
+        ('extra',  'Zdjęcie dodatkowe'),
+        ('product','Zdjęcie produktu/opakowania'),
+    ]
+    image = models.ImageField(max_length=255, upload_to='gallery/')
+    production = models.ForeignKey(
+        FirstProduction, on_delete=models.SET_NULL, null=True, blank=True, related_name='gallery_photos',
+    )
+    sap_zlecenie = models.CharField(max_length=20, blank=True)
+    product_name = models.CharField(max_length=300, blank=True)
+    production_date = models.DateField(null=True, blank=True)
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES)
+    uploaded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-uploaded_at']
+        verbose_name = 'Zdjęcie w galerii'
+        verbose_name_plural = 'Galeria zdjęć'
+
+    def __str__(self):
+        return f"{self.sap_zlecenie or 'bez produkcji'} - {self.image.name}"
+
+
+def _archive_production_photo(production, kind, image_field):
+    """Zapisuje wpis w galerii wskazujący na TEN SAM plik co image_field (bez
+    kopiowania) - wołane z ChecklistAfter.save()/PackagingItem.save() przy
+    każdym zapisie, w którym dane pole zdjęcia faktycznie się zmieniło."""
+    if not image_field:
+        return
+    ProductionPhoto.objects.create(
+        image=image_field.name, production=production, kind=kind,
+        sap_zlecenie=production.sap_zlecenie if production else '',
+        product_name=production.product_name if production else '',
+        production_date=production.data_produkcji if production else None,
+    )
 
 
 class EmailLog(models.Model):

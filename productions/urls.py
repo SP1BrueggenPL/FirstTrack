@@ -20,6 +20,10 @@ urlpatterns = [
     path('<int:pk>/etap4/', views.post_release_checklist, name='post_release_checklist'),
     path('<int:pk>/usun/', views.production_delete, name='production_delete'),
 
+    # Galeria zdjęć
+    path('galeria/', views.photo_gallery, name='photo_gallery'),
+    path('galeria/<int:pk>/usun/', views.gallery_photo_delete, name='gallery_photo_delete'),
+
     # PDF
     path('<int:pk>/pdf/etap1/', views.pdf_etap1, name='pdf_etap1'),
     path('<int:pk>/pdf/etap2/', views.pdf_etap2, name='pdf_etap2'),

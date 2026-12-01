@@ -147,6 +147,25 @@ def _build_sl_photo_attachment(prod, ca):
     return _photo_attachment(ca.photo_sl)
 
 
+def _build_packaging_items_with_photo(packaging_ca):
+    """Lista pozycji pakowania z doczepionym .photo_data_uri (base64, do
+    wstawienia w PDF - patrz _photo_data_uri) na pozycji "Zdjęcie + Produkt",
+    jedynej mającej własne zdjęcie."""
+    if not packaging_ca:
+        return []
+    items = list(packaging_ca.packaging_items.all())
+    for item in items:
+        item.photo_data_uri = _photo_data_uri(item.photo) if item.photo else None
+    return items
+
+
+def _packaging_item_photo_attachments(packaging_ca):
+    if not packaging_ca:
+        return []
+    atts = [_photo_attachment(item.photo) for item in packaging_ca.packaging_items.all() if item.photo]
+    return [a for a in atts if a]
+
+
 def _linked_checklist_data(prod):
     """Powiązana para sensoryka/pakowanie jest w praktyce jedną produkcją -
     parametry sensoryczne i pozycje pakowania fizycznie żyją na tej z dwóch
@@ -176,10 +195,11 @@ def _linked_checklist_data(prod):
             sl_photo_attachment = _build_sl_photo_attachment(packaging_prod, packaging_ca)
         photo_uris = photo_uris + _checklist_photo_uris(packaging_ca)
         photo_attachments = photo_attachments + _checklist_photo_attachments(packaging_ca)
+    photo_attachments = photo_attachments + _packaging_item_photo_attachments(packaging_ca)
 
     return {
         'sensory': sensory_ca.sensory_params.all() if sensory_ca else [],
-        'packaging': packaging_ca.packaging_items.all() if packaging_ca else [],
+        'packaging': _build_packaging_items_with_photo(packaging_ca),
         'team_signatures': team_signatures,
         'sl_photo': sl_photo,
         'sl_photo_attachment': sl_photo_attachment,

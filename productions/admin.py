@@ -2,7 +2,7 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin
 from django.contrib.auth.models import User
 from .models import (
-    FirstProduction, ChecklistBefore, ChecklistAfter, PostReleaseChecklist,
+    FirstProduction, ChecklistBefore, ChecklistAfter, PostReleaseChecklist, ProductionPhoto,
     SensoryParam, PackagingItem, EmailLog, UserProfile, NotificationRecipient,
 )
 
@@ -80,6 +80,13 @@ class EmailLogAdmin(admin.ModelAdmin):
 @admin.register(PostReleaseChecklist)
 class PostReleaseChecklistAdmin(admin.ModelAdmin):
     list_display = ['production', 'completed_at', 'completed_by']
+
+
+@admin.register(ProductionPhoto)
+class ProductionPhotoAdmin(admin.ModelAdmin):
+    list_display = ['sap_zlecenie', 'product_name', 'kind', 'production', 'uploaded_at']
+    list_filter  = ['kind']
+    search_fields = ['sap_zlecenie', 'product_name']
 
 
 @admin.register(NotificationRecipient)

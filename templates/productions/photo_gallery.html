@@ -1,0 +1,127 @@
+{% extends "productions/base.html" %}
+{% block title %}Galeria zdjęć{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <div>
+    <h4 class="mb-0"><i class="bi bi-images me-2"></i>Galeria zdjęć</h4>
+    <small class="text-muted">Wszystkie zdjęcia zapisane w aplikacji ({{ page.paginator.count }}).</small>
+  </div>
+</div>
+
+<form method="get" class="card mb-3">
+  <div class="card-body d-flex gap-3 flex-wrap align-items-end">
+    <div style="min-width:200px;">
+      <label class="form-label small fw-semibold mb-1">Rodzaj</label>
+      <select name="kind" class="form-select form-select-sm" onchange="this.form.submit()">
+        <option value="">Wszystkie</option>
+        {% for value, label in kind_choices %}
+        <option value="{{ value }}" {% if current_kind == value %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div style="min-width:140px;">
+      <label class="form-label small fw-semibold mb-1">Rok produkcji</label>
+      <select name="year" class="form-select form-select-sm" onchange="this.form.submit()">
+        <option value="">Wszystkie</option>
+        {% for y in years %}
+        <option value="{{ y }}" {% if current_year == y|stringformat:"s" %}selected{% endif %}>{{ y }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div style="min-width:220px;" class="flex-grow-1">
+      <label class="form-label small fw-semibold mb-1">Szukaj (zlecenie SAP / produkt)</label>
+      <input type="text" name="q" value="{{ current_q }}" class="form-control form-control-sm" placeholder="np. 125129">
+    </div>
+    <button type="submit" class="btn btn-outline-primary btn-sm">
+      <i class="bi bi-search me-1"></i>Filtruj
+    </button>
+  </div>
+</form>
+
+<div class="card">
+  <div class="card-body">
+    {% if page.object_list %}
+    <div class="row g-3">
+      {% for p in page.object_list %}
+      <div class="col-6 col-md-3 col-lg-2">
+        <div class="border rounded overflow-hidden h-100">
+          <a href="{{ p.image.url }}" class="gallery-link" data-bs-toggle="modal" data-bs-target="#galleryModal"
+             data-url="{{ p.image.url }}"
+             data-caption="{{ p.sap_zlecenie|default:'–' }} · {{ p.product_name|default:'' }} · {{ p.get_kind_display }}">
+            <img src="{{ p.image.url }}" loading="lazy" class="w-100" style="height:110px;object-fit:cover;" alt="Zdjęcie {{ p.sap_zlecenie }}">
+          </a>
+          <div class="p-2 small">
+            {% if p.production_id %}
+            <a href="{% url 'production_detail' p.production_id %}" class="fw-semibold d-block text-truncate">{{ p.sap_zlecenie|default:"–" }}</a>
+            {% else %}
+            <span class="fw-semibold d-block text-truncate text-muted">{{ p.sap_zlecenie|default:"–" }} (produkcja usunięta)</span>
+            {% endif %}
+            <span class="text-muted d-block text-truncate">{{ p.product_name|default:"" }}</span>
+            <span class="badge bg-light text-dark">{{ p.get_kind_display }}</span>
+            {% if request.user.is_staff %}
+            <form method="post" action="{% url 'gallery_photo_delete' p.pk %}" class="mt-1"
+                  onsubmit="return confirm('Usunąć to zdjęcie na stałe z galerii?');">
+              {% csrf_token %}
+              <button type="submit" class="btn btn-outline-danger btn-sm py-0 px-1" style="font-size:.7rem;">
+                <i class="bi bi-trash"></i> Usuń
+              </button>
+            </form>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+
+    {% if page.has_other_pages %}
+    <nav class="mt-3">
+      <ul class="pagination pagination-sm mb-0">
+        {% if page.has_previous %}
+        <li class="page-item"><a class="page-link" href="?page={{ page.previous_page_number }}&kind={{ current_kind }}&year={{ current_year }}&q={{ current_q }}">← Nowsze</a></li>
+        {% endif %}
+        <li class="page-item disabled"><span class="page-link">Strona {{ page.number }} z {{ page.paginator.num_pages }}</span></li>
+        {% if page.has_next %}
+        <li class="page-item"><a class="page-link" href="?page={{ page.next_page_number }}&kind={{ current_kind }}&year={{ current_year }}&q={{ current_q }}">Starsze →</a></li>
+        {% endif %}
+      </ul>
+    </nav>
+    {% endif %}
+    {% else %}
+    <p class="text-muted mb-0">Brak zdjęć dla wybranych filtrów.</p>
+    {% endif %}
+  </div>
+</div>
+
+<!-- Lightbox -->
+<div class="modal fade" id="galleryModal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered modal-lg">
+    <div class="modal-content bg-dark">
+      <div class="modal-body text-center p-0">
+        <img id="galleryModalImg" src="" class="img-fluid" style="max-height:80vh;">
+      </div>
+      <div class="modal-footer d-flex justify-content-between">
+        <span id="galleryModalCaption" class="text-white small"></span>
+        <div class="d-flex gap-2">
+          <a id="galleryModalDownload" href="" download class="btn btn-outline-light btn-sm">
+            <i class="bi bi-download me-1"></i>Pobierz
+          </a>
+          <button type="button" class="btn btn-outline-light btn-sm" data-bs-dismiss="modal">Zamknij</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+document.querySelectorAll('.gallery-link').forEach(function (link) {
+  link.addEventListener('click', function () {
+    document.getElementById('galleryModalImg').src = link.dataset.url;
+    document.getElementById('galleryModalDownload').href = link.dataset.url;
+    document.getElementById('galleryModalCaption').textContent = link.dataset.caption || '';
+  });
+});
+</script>
+{% endblock %}

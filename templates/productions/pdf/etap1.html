@@ -162,6 +162,30 @@
     <td class="nadzor">QA</td>
   </tr>
   <tr>
+    <td class="item">EAN - etykieta</td>
+    <td class="check">{% if cb and cb.ean_etykieta_status == 'tak' %}<span class="chk">✓</span>{% endif %}</td>
+    <td class="check">{% if cb and cb.ean_etykieta_status == 'nie' %}<span class="unchk">✗</span>{% endif %}</td>
+    <td class="check">{% if cb and cb.ean_etykieta_status == 'nd' %}<span class="nd-mark">–</span>{% endif %}</td>
+    <td class="uwagi">{% if cb %}{{ cb.ean_etykieta_uwagi|default:"" }}{% endif %}</td>
+    <td class="nadzor">SD</td>
+  </tr>
+  <tr>
+    <td class="item">EAN - karton</td>
+    <td class="check">{% if cb and cb.ean_karton_status == 'tak' %}<span class="chk">✓</span>{% endif %}</td>
+    <td class="check">{% if cb and cb.ean_karton_status == 'nie' %}<span class="unchk">✗</span>{% endif %}</td>
+    <td class="check">{% if cb and cb.ean_karton_status == 'nd' %}<span class="nd-mark">–</span>{% endif %}</td>
+    <td class="uwagi">{% if cb %}{{ cb.ean_karton_uwagi|default:"" }}{% endif %}</td>
+    <td class="nadzor">SD</td>
+  </tr>
+  <tr>
+    <td class="item">Etykieta UMK</td>
+    <td class="check">{% if cb and cb.etykieta_umk_status == 'tak' %}<span class="chk">✓</span>{% endif %}</td>
+    <td class="check">{% if cb and cb.etykieta_umk_status == 'nie' %}<span class="unchk">✗</span>{% endif %}</td>
+    <td class="check">{% if cb and cb.etykieta_umk_status == 'nd' %}<span class="nd-mark">–</span>{% endif %}</td>
+    <td class="uwagi">{% if cb %}{{ cb.etykieta_umk_uwagi|default:"" }}{% endif %}</td>
+    <td class="nadzor">SD</td>
+  </tr>
+  <tr>
     <td class="item">Planowana wydajność</td>
     <td class="check"></td><td class="check"></td><td class="check"></td>
     <td class="uwagi">kg/h: {% if cb %}{{ cb.planned_yield_kg|default:"" }}{% endif %} &nbsp;&nbsp; Takty: {% if cb %}{{ cb.planned_yield_takty|default:"" }}{% endif %}</td>
