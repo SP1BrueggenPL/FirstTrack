@@ -39,6 +39,9 @@
           <strong class="text-nowrap">Linia pakuj.:</strong>
           {{ form.packaging_line }}
         </div>
+        <div class="col-md-2"><strong>Typ:</strong> {{ production.typ_produkcji|default:"–" }}</div>
+        <div class="col-md-2"><strong>Layout:</strong> {{ production.layout|default:"–" }}</div>
+        <div class="col-md-4"><strong>Zmiana:</strong> {{ production.zmiany|default:"–" }}</div>
         <div class="w-100"></div>
         {% if production.person_rd %}<div class="col-auto"><strong>R&amp;D:</strong> {{ production.person_rd.get_full_name }}</div>{% endif %}
         {% if production.person_sc %}<div class="col-auto"><strong>SC:</strong> {{ production.person_sc.get_full_name }}</div>{% endif %}
@@ -87,6 +90,9 @@
             {% include "productions/_checklist_row.html" with field_status=form.collective_label_status field_uwagi=form.collective_label_uwagi label="Etykieta na karton zbiorczy" nadzor="SD" %}
             {% include "productions/_checklist_row.html" with field_status=form.date_format_status field_uwagi=form.date_format_uwagi label="Format daty" nadzor="SD" %}
             {% include "productions/_checklist_row.html" with field_status=form.bom_set_status field_uwagi=form.bom_set_uwagi label="Czy jest założony BOM?" nadzor="QA" %}
+            {% include "productions/_checklist_row.html" with field_status=form.ean_etykieta_status field_uwagi=form.ean_etykieta_uwagi label="EAN - etykieta" nadzor="SD" %}
+            {% include "productions/_checklist_row.html" with field_status=form.ean_karton_status field_uwagi=form.ean_karton_uwagi label="EAN - karton" nadzor="SD" %}
+            {% include "productions/_checklist_row.html" with field_status=form.etykieta_umk_status field_uwagi=form.etykieta_umk_uwagi label="Etykieta UMK" nadzor="SD" %}
 
             <!-- Wydajność -->
             <tr>

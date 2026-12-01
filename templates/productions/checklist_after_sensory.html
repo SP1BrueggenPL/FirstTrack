@@ -103,6 +103,18 @@
           <label class="form-label fw-semibold small">Data produkcji</label>
           {{ form.production_date }}
         </div>
+        <div class="col-md-2">
+          <label class="form-label fw-semibold small d-block">Typ</label>
+          <span class="fw-semibold">{{ production.typ_produkcji|default:"–" }}</span>
+        </div>
+        <div class="col-md-2">
+          <label class="form-label fw-semibold small d-block">Layout</label>
+          <span class="fw-semibold">{{ production.layout|default:"–" }}</span>
+        </div>
+        <div class="col-md-2">
+          <label class="form-label fw-semibold small d-block">Zmiana</label>
+          <span class="fw-semibold">{{ production.zmiany|default:"–" }}</span>
+        </div>
       </div>
       <label class="fw-semibold small">Ocena próbki wzorcowej (pobranie):</label>
       <div class="d-flex gap-3 mt-1">

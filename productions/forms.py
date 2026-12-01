@@ -271,6 +271,14 @@ class FirstProductionForm(forms.ModelForm):
             if dept not in ('SD', 'CE'):
                 self.fields['acceptor'].disabled = True
 
+        # Pole "Zmiana" jest obowiązkowe - ale tylko dla osoby, która faktycznie
+        # może je edytować (SD/admin, patrz PRODUCTION_FIELD_DEPT_LOCKS wyżej).
+        # Wymaganie go bezwarunkowo zablokowałoby zapis każdemu innemu działowi,
+        # dla którego pole jest disabled (więc zawsze "puste" z ich punktu
+        # widzenia) - SD uzupełnia je później, tak jak layout/typ produkcji.
+        if not self.fields['zmiany'].disabled:
+            self.fields['zmiany'].required = True
+
         # Po potwierdzeniu daty produkcji przez dział Planowania (SC, patrz
         # confirm_production_date w views.py) datę może zmienić mimo blokady
         # nadal tylko SC (sami ją potwierdzili, więc sami mogą skorygować) -
@@ -357,6 +365,9 @@ class ChecklistBeforeForm(forms.ModelForm):
             'collective_label_status': forms.RadioSelect(attrs={'class': 'status-radio'}),
             'date_format_status':      forms.RadioSelect(attrs={'class': 'status-radio'}),
             'bom_set_status':          forms.RadioSelect(attrs={'class': 'status-radio'}),
+            'ean_etykieta_status':     forms.RadioSelect(attrs={'class': 'status-radio'}),
+            'ean_karton_status':       forms.RadioSelect(attrs={'class': 'status-radio'}),
+            'etykieta_umk_status':     forms.RadioSelect(attrs={'class': 'status-radio'}),
             'additional_samples_status': forms.RadioSelect(attrs={'class': 'status-radio'}),
             'order_updated_uwagi':     forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
             'pwpr_uwagi':              forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
@@ -368,6 +379,9 @@ class ChecklistBeforeForm(forms.ModelForm):
             'collective_label_uwagi':  forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
             'date_format_uwagi':       forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
             'bom_set_uwagi':           forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
+            'ean_etykieta_uwagi':      forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
+            'ean_karton_uwagi':        forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
+            'etykieta_umk_uwagi':      forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
             'planned_yield_kg':        forms.TextInput(attrs={'class': 'form-control form-control-sm', 'placeholder': 'kg/h'}),
             'planned_yield_takty':     forms.TextInput(attrs={'class': 'form-control form-control-sm', 'placeholder': 'takty'}),
             'additional_samples_count': forms.TextInput(attrs={'class': 'form-control form-control-sm', 'placeholder': 'Ilość'}),
@@ -606,13 +620,14 @@ class SensoryParamForm(forms.ModelForm):
 class PackagingItemForm(forms.ModelForm):
     class Meta:
         model = PackagingItem
-        fields = ['status', 'uwagi', 'korekta', 'kto', 'kiedy']
+        fields = ['status', 'uwagi', 'korekta', 'kto', 'kiedy', 'photo']
         widgets = {
             'status':  forms.RadioSelect(attrs={'class': 'status-radio'}),
             'uwagi':   forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
             'korekta': forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
             'kto':     forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
             'kiedy':   forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
+            'photo':   forms.FileInput(attrs={'class': 'form-control form-control-sm', 'accept': 'image/*'}),
         }
 
 

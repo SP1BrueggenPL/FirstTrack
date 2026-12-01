@@ -9,7 +9,10 @@ from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 
-from .models import ChecklistBefore, EmailLog, EmailSettings, FirstProduction, UserProfile
+from .models import (
+    ChecklistBefore, EmailLog, EmailSettings, FirstProduction, UserProfile,
+    PackagingItem, ProductionPhoto,
+)
 
 _1PX_PNG = base64.b64decode(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=')
@@ -32,7 +35,8 @@ _FULL_CHECKLIST_BEFORE_STATUS = {
     f'{field}': 'tak' for field in [
         'order_updated_status', 'pwpr_status', 'analysis_form_status', 'zero_sample_status',
         'production_card_status', 'machine_suitable_status', 'packaging_layout_status',
-        'collective_label_status', 'date_format_status', 'bom_set_status', 'additional_samples_status',
+        'collective_label_status', 'date_format_status', 'bom_set_status',
+        'ean_etykieta_status', 'ean_karton_status', 'etykieta_umk_status', 'additional_samples_status',
     ]
 }
 
@@ -62,9 +66,12 @@ class FirstProductionFormRequiredFieldsTests(TestCase):
         self.assertTrue(FirstProduction.objects.filter(sap_zlecenie='1').exists())
 
     def test_other_department_fields_stay_optional(self):
+        # 'zmiany' jest obowiązkowe dla SD (patrz ZmianyRequiredTests) - tutaj
+        # chodzi o pozostałe pola, więc dosyłamy je razem z resztą.
         self.client.force_login(self.sd)
         resp = self.client.post('/nowa/', {
             'sap_zlecenie': '1', 'sap_material': '2', 'product_name': 'X', 'scope': 'full',
+            'zmiany': '1 zmiana',
         })
         self.assertEqual(resp.status_code, 302)
         self.assertTrue(FirstProduction.objects.filter(sap_zlecenie='1').exists())
@@ -73,6 +80,7 @@ class FirstProductionFormRequiredFieldsTests(TestCase):
         self.client.force_login(self.sd)
         resp = self.client.post('/nowa/', {
             'sap_zlecenie': '1', 'sap_material': '2', 'product_name': 'X', 'scope': 'packaging',
+            'zmiany': '1 zmiana',
         })
         self.assertEqual(resp.status_code, 302, resp.context['form'].errors if resp.status_code == 200 else None)
         self.assertTrue(FirstProduction.objects.filter(sap_zlecenie='1').exists())
@@ -81,6 +89,7 @@ class FirstProductionFormRequiredFieldsTests(TestCase):
         self.client.force_login(self.sd)
         resp = self.client.post('/nowa/', {
             'sap_zlecenie': '1', 'sap_material': '2', 'product_name': 'X', 'scope': 'sensory',
+            'zmiany': '1 zmiana',
         })
         self.assertEqual(resp.status_code, 302, resp.context['form'].errors if resp.status_code == 200 else None)
         self.assertTrue(FirstProduction.objects.filter(sap_zlecenie='1').exists())
@@ -1563,6 +1572,7 @@ class ProductionFieldDeptLockTests(TestCase):
         self.client.force_login(self.sd)
         resp = self.client.post('/nowa/', {
             'sap_zlecenie': '2', 'sap_material': '', 'product_name': 'Nowa', 'scope': 'sensory',
+            'zmiany': '1 zmiana',
         })
         self.assertEqual(resp.status_code, 302, resp.context['form'].errors if resp.status_code == 200 else None)
         self.assertEqual(FirstProduction.objects.get(sap_zlecenie='2').scope, 'full')
@@ -3094,3 +3104,272 @@ class PostReleaseChecklistTests(TestCase):
         self.client.force_login(self.sd)
         resp = self.client.get(f'/{self.prod.pk}/etap4/')
         self.assertEqual(resp.status_code, 200)
+
+
+class ZmianyRequiredTests(TestCase):
+    """Pole 'Zmiana' jest obowiązkowe - ale tylko dla działu, który je
+    faktycznie edytuje (SD/admin); dla innych działów pole jest zablokowane
+    (patrz PRODUCTION_FIELD_DEPT_LOCKS), więc wymaganie go ich nie blokuje."""
+
+    def setUp(self):
+        self.sd = _make_user('zmianysd', 'SD')
+        self.rd = _make_user('zmianyrd', 'RD')
+        self.admin = User.objects.create_user(username='zmianyadmin', password='x', is_staff=True)
+
+    def test_sd_cannot_create_without_zmiany(self):
+        self.client.force_login(self.sd)
+        resp = self.client.post('/nowa/', {
+            'sap_zlecenie': '1', 'sap_material': '2', 'product_name': 'X', 'scope': 'full',
+        })
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn('zmiany', resp.context['form'].errors)
+        self.assertFalse(FirstProduction.objects.filter(sap_zlecenie='1').exists())
+
+    def test_sd_can_create_with_zmiany(self):
+        self.client.force_login(self.sd)
+        resp = self.client.post('/nowa/', {
+            'sap_zlecenie': '1', 'sap_material': '2', 'product_name': 'X', 'scope': 'full',
+            'zmiany': '2 zmiany',
+        })
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(FirstProduction.objects.get(sap_zlecenie='1').zmiany, '2 zmiany')
+
+    def test_rd_not_blocked_by_missing_zmiany(self):
+        # RD nie edytuje 'zmiany' (pole zablokowane dla niego) - brak wartości
+        # nie blokuje zapisu, SD uzupełni je później.
+        self.client.force_login(self.rd)
+        resp = self.client.post('/nowa/', {
+            'sap_zlecenie': '1', 'sap_material': '2', 'product_name': 'X', 'scope': 'full',
+        })
+        self.assertEqual(resp.status_code, 302, resp.context['form'].errors if resp.status_code == 200 else None)
+
+    def test_admin_must_also_provide_zmiany(self):
+        self.client.force_login(self.admin)
+        resp = self.client.post('/nowa/', {
+            'sap_zlecenie': '1', 'sap_material': '2', 'product_name': 'X', 'scope': 'full',
+        })
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn('zmiany', resp.context['form'].errors)
+
+
+class ChecklistBeforeEanUmkRowsTests(TestCase):
+    """Nowe wiersze checklisty przed produkcją: EAN - etykieta, EAN - karton,
+    Etykieta UMK - nadzorowane przez SD, wliczane do kompletności (item #4)."""
+
+    def setUp(self):
+        self.sd = _make_user('eanumksd', 'SD')
+        self.rd = _make_user('eanumkrd', 'RD')
+        self.prod = FirstProduction.objects.create(sap_zlecenie='1', product_name='X', scope='full')
+
+    def test_sd_can_fill_ean_and_umk_rows(self):
+        self.client.force_login(self.sd)
+        self.client.post(f'/{self.prod.pk}/etap1/', {
+            'packaging_line': '', 'ean_etykieta_status': 'tak', 'ean_karton_status': 'nie',
+            'etykieta_umk_status': 'nd',
+        })
+        cb = self.prod.checklist_before
+        self.assertEqual(cb.ean_etykieta_status, 'tak')
+        self.assertEqual(cb.ean_karton_status, 'nie')
+        self.assertEqual(cb.etykieta_umk_status, 'nd')
+
+    def test_rd_cannot_write_ean_rows(self):
+        self.client.force_login(self.rd)
+        self.client.post(f'/{self.prod.pk}/etap1/', {
+            'packaging_line': '', 'ean_etykieta_status': 'tak',
+        })
+        cb = self.prod.checklist_before
+        self.assertEqual(cb.ean_etykieta_status, '')
+
+    def test_complete_blocked_when_only_ean_missing(self):
+        admin = User.objects.create_user(username='eanumkadmin', password='x', is_staff=True)
+        self.client.force_login(admin)
+        data = dict(_FULL_CHECKLIST_BEFORE_STATUS)
+        data.pop('ean_etykieta_status')
+        self.client.post(f'/{self.prod.pk}/etap1/', {'packaging_line': '', **data, 'complete': '1'})
+        self.prod.refresh_from_db()
+        self.assertNotEqual(self.prod.status, 'etap1')
+
+
+class PackagingItemChoicesTests(TestCase):
+    """Checklista pakowania: usunięte pozycje (Logo/Skład receptury/
+    Wypełnienie) znikają, nowe (zgodność z próbką/protokołem, numery SAP
+    materiałów opakowaniowych, EAN w 3 wariantach) się pojawiają."""
+
+    def setUp(self):
+        self.admin = User.objects.create_user(username='pkgchoicesadmin', password='x', is_staff=True)
+        self.prod = FirstProduction.objects.create(sap_zlecenie='1', product_name='X', scope='full')
+        self.client.force_login(self.admin)
+        self.client.get(f'/{self.prod.pk}/etap2/pakowanie/')
+        self.prod.refresh_from_db()
+
+    def test_removed_items_are_gone(self):
+        items = set(self.prod.checklist_after.packaging_items.values_list('item', flat=True))
+        self.assertFalse(items & {'logo', 'sklad_receptury', 'wypelnienie', 'ean'})
+
+    def test_new_items_are_present(self):
+        items = set(self.prod.checklist_after.packaging_items.values_list('item', flat=True))
+        expected = {
+            'zgodny_wzorcowa', 'zgodny_protokol', 'sap_folia', 'sap_kartonik', 'sap_kubeczek',
+            'sap_wieko', 'sap_platynka', 'sap_etykieta', 'sap_toper',
+            'ean_folia', 'ean_etykieta', 'ean_karton', 'mhd_pd',
+        }
+        self.assertTrue(expected.issubset(items))
+
+
+class PackagingItemPhotoTests(TestCase):
+    """Zdjęcie + Produkt - jedyna pozycja checklisty pakowania z własnym
+    zdjęciem, dołączanym do PDF-u i maila ze zwolnieniem."""
+
+    def setUp(self):
+        self.admin = User.objects.create_user(username='pkgphotoadmin', password='x', is_staff=True)
+        self.prod = FirstProduction.objects.create(sap_zlecenie='1', product_name='X', scope='full')
+        self.client.force_login(self.admin)
+        self.client.get(f'/{self.prod.pk}/etap2/pakowanie/')
+        self.prod.refresh_from_db()
+
+    def _item(self):
+        return self.prod.checklist_after.packaging_items.get(item='zdjecie_produkt')
+
+    def test_uploading_photo_saves_it_on_the_right_item(self):
+        item = self._item()
+        photo = SimpleUploadedFile('produkt.png', _1PX_PNG, content_type='image/png')
+        packaging_items = self.prod.checklist_after.packaging_items.all()
+        self.client.post(f'/{self.prod.pk}/etap2/pakowanie/', {
+            'packaging-TOTAL_FORMS': str(packaging_items.count()),
+            'packaging-INITIAL_FORMS': str(packaging_items.count()),
+            **{f'packaging-{i}-id': str(pi.pk) for i, pi in enumerate(packaging_items)},
+            f'packaging-{list(packaging_items).index(item)}-photo': photo,
+        })
+        item.refresh_from_db()
+        self.assertTrue(item.photo)
+
+    def test_photo_attached_to_release_email(self):
+        from .pdf_views import _linked_checklist_data
+        item = self._item()
+        item.photo = SimpleUploadedFile('produkt.png', _1PX_PNG, content_type='image/png')
+        item.save()
+        data = _linked_checklist_data(self.prod)
+        names = [a[0] for a in data['photo_attachments']]
+        self.assertTrue(any('produkt' in n for n in names))
+
+
+class GalleryArchivingTests(TestCase):
+    """Zdjęcia zapisywane w checklistach trafiają automatycznie do galerii
+    aplikacji (ProductionPhoto) - patrz _archive_production_photo."""
+
+    def setUp(self):
+        self.admin = User.objects.create_user(username='galleryadmin', password='x', is_staff=True)
+        self.prod = FirstProduction.objects.create(sap_zlecenie='125129', product_name='Produkt X', scope='full')
+        self.client.force_login(self.admin)
+
+    def test_sl_photo_is_archived(self):
+        self.client.get(f'/{self.prod.pk}/etap2/sensoryczne/')
+        self.prod.refresh_from_db()
+        sensory_params = self.prod.checklist_after.sensory_params.all()
+        photo = SimpleUploadedFile('sl.png', _1PX_PNG, content_type='image/png')
+        self.client.post(f'/{self.prod.pk}/etap2/sensoryczne/', {
+            'production_date': '2026-08-10',
+            'sensory-TOTAL_FORMS': str(sensory_params.count()),
+            'sensory-INITIAL_FORMS': str(sensory_params.count()),
+            **{f'sensory-{i}-id': str(sp.pk) for i, sp in enumerate(sensory_params)},
+            'photo_sl': photo,
+            'save': '1',
+        })
+        self.assertEqual(ProductionPhoto.objects.filter(production=self.prod, kind='sl').count(), 1)
+
+    def test_packaging_product_photo_is_archived(self):
+        self.client.get(f'/{self.prod.pk}/etap2/pakowanie/')
+        self.prod.refresh_from_db()
+        item = self.prod.checklist_after.packaging_items.get(item='zdjecie_produkt')
+        item.photo = SimpleUploadedFile('produkt.png', _1PX_PNG, content_type='image/png')
+        item.save()
+        self.assertEqual(ProductionPhoto.objects.filter(production=self.prod, kind='product').count(), 1)
+
+    def test_resaving_without_changing_photo_does_not_duplicate(self):
+        self.client.get(f'/{self.prod.pk}/etap2/pakowanie/')
+        self.prod.refresh_from_db()
+        pkg_item = self.prod.checklist_after.packaging_items.get(item='zdjecie_produkt')
+        pkg_item.photo = SimpleUploadedFile('produkt.png', _1PX_PNG, content_type='image/png')
+        pkg_item.save()
+        pkg_item.uwagi = 'bez zmiany zdjęcia'
+        pkg_item.save()
+        self.assertEqual(ProductionPhoto.objects.filter(production=self.prod, kind='product').count(), 1)
+
+    def test_deleting_production_keeps_gallery_entry(self):
+        self.client.get(f'/{self.prod.pk}/etap2/pakowanie/')
+        self.prod.refresh_from_db()
+        pkg_item = self.prod.checklist_after.packaging_items.get(item='zdjecie_produkt')
+        pkg_item.photo = SimpleUploadedFile('produkt.png', _1PX_PNG, content_type='image/png')
+        pkg_item.save()
+        self.prod.delete()
+        photo = ProductionPhoto.objects.get(kind='product')
+        self.assertIsNone(photo.production)
+        self.assertEqual(photo.sap_zlecenie, '125129')
+
+
+class PhotoGalleryViewTests(TestCase):
+    """Widok /galeria/ - lista, filtry, usuwanie tylko dla admina."""
+
+    def setUp(self):
+        self.user = _make_user('galleryviewuser', 'SD')
+        self.admin = User.objects.create_user(username='galleryviewadmin', password='x', is_staff=True)
+        self.prod = FirstProduction.objects.create(sap_zlecenie='1', product_name='X', scope='full')
+        self.photo = ProductionPhoto.objects.create(
+            image='gallery/test.png', production=self.prod, kind='product',
+            sap_zlecenie='1', product_name='X',
+        )
+
+    def test_logged_in_user_sees_gallery(self):
+        self.client.force_login(self.user)
+        resp = self.client.get('/galeria/')
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, '1')
+
+    def test_filter_by_kind(self):
+        self.client.force_login(self.user)
+        resp = self.client.get('/galeria/', {'kind': 'sl'})
+        self.assertNotContains(resp, 'gallery/test.png')
+
+    def test_non_admin_cannot_delete(self):
+        self.client.force_login(self.user)
+        resp = self.client.post(f'/galeria/{self.photo.pk}/usun/')
+        self.assertEqual(resp.status_code, 302)
+        self.assertTrue(ProductionPhoto.objects.filter(pk=self.photo.pk).exists())
+
+    def test_admin_can_delete(self):
+        self.client.force_login(self.admin)
+        resp = self.client.post(f'/galeria/{self.photo.pk}/usun/')
+        self.assertEqual(resp.status_code, 302)
+        self.assertFalse(ProductionPhoto.objects.filter(pk=self.photo.pk).exists())
+
+
+class ChecklistHeaderShowsBasicInfoTests(TestCase):
+    """Checklisty Etapu II/III mają pokazywać typ, layout i zmianę (podstawowe
+    dane produkcji) podczas ich uzupełniania."""
+
+    def setUp(self):
+        self.sd = _make_user('headerinfosd', 'SD')
+        self.prod = FirstProduction.objects.create(
+            sap_zlecenie='1', product_name='X', scope='full',
+            typ_produkcji='A', layout='BMC', zmiany='2 zmiany',
+        )
+        self.client.force_login(self.sd)
+
+    def test_checklist_before_shows_basic_info(self):
+        resp = self.client.get(f'/{self.prod.pk}/etap1/')
+        self.assertContains(resp, 'BMC')
+        self.assertContains(resp, '2 zmiany')
+
+    def test_checklist_sensory_shows_basic_info(self):
+        resp = self.client.get(f'/{self.prod.pk}/etap2/sensoryczne/')
+        self.assertContains(resp, 'BMC')
+        self.assertContains(resp, '2 zmiany')
+
+    def test_checklist_packaging_shows_basic_info(self):
+        self.prod.scope = 'packaging'
+        self.prod.fert_number = 'F1'
+        self.prod.recipe = 'R1'
+        self.prod.save()
+        resp = self.client.get(f'/{self.prod.pk}/etap2/pakowanie/')
+        self.assertContains(resp, 'BMC')
+        self.assertContains(resp, '2 zmiany')

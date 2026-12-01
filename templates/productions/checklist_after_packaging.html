@@ -94,6 +94,18 @@
   </div>
   {% endif %}
 
+  <!-- Dane nagłówkowe -->
+  <div class="card mb-3">
+    <div class="card-header"><i class="bi bi-info-circle me-2"></i>Dane produkcji</div>
+    <div class="card-body">
+      <div class="row g-3 text-muted small">
+        <div class="col-auto"><strong>Typ:</strong> {{ production.typ_produkcji|default:"–" }}</div>
+        <div class="col-auto"><strong>Layout:</strong> {{ production.layout|default:"–" }}</div>
+        <div class="col-auto"><strong>Zmiana:</strong> {{ production.zmiany|default:"–" }}</div>
+      </div>
+    </div>
+  </div>
+
   <!-- Checklista pakowania -->
   <div class="card mb-3">
     <div class="card-header"><i class="bi bi-box-seam me-2"></i>Opakowanie</div>
@@ -116,7 +128,19 @@
               <tr>
                 <td class="fw-semibold">{{ f.instance.get_item_display }}</td>
                 <td>{% include "productions/_status_radio.html" with field=f.status %}</td>
-                <td>{{ f.uwagi }}</td>
+                <td>
+                  {{ f.uwagi }}
+                  {% if f.instance.item == 'zdjecie_produkt' %}
+                  <div class="mt-1">
+                    {% if f.instance.photo %}
+                    <a href="{{ f.instance.photo.url }}" target="_blank">
+                      <img src="{{ f.instance.photo.url }}" class="rounded border" height="50">
+                    </a>
+                    {% endif %}
+                    {{ f.photo }}
+                  </div>
+                  {% endif %}
+                </td>
                 <td>{{ f.korekta }}</td>
                 <td>{{ f.kto }}</td>
                 <td>{{ f.kiedy }}</td>

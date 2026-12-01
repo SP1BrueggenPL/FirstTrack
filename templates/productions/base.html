@@ -425,6 +425,12 @@
             <i class="bi bi-camera"></i> Import z SAP
           </a>
         </li>
+        <li>
+          <a class="nav-link {% if request.resolver_match.url_name == 'photo_gallery' %}active{% endif %}"
+             href="{% url 'photo_gallery' %}">
+            <i class="bi bi-images"></i> Galeria zdjęć
+          </a>
+        </li>
       </ul>
 
       {% if request.user.is_staff %}
