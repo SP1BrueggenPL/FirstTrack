@@ -76,6 +76,10 @@
     <td class="label">Planowany Start:</td><td>{{ production.data_produkcji|date:"d.m.Y"|default:"" }}</td>
     <td class="label">Typ A/B:</td><td>{{ production.typ_produkcji|default:"" }}</td>
   </tr>
+  <tr>
+    <td class="label">Layout:</td><td>{{ production.layout|default:"" }}</td>
+    <td class="label">Zmiana:</td><td colspan="5">{{ production.zmiany|default:"" }}</td>
+  </tr>
 </table>
 
 <table class="checklist">

@@ -64,6 +64,11 @@
     <td class="label">Data produkcji:</td><td colspan="3">{% if ca %}{{ ca.production_date|date:"d.m.Y"|default:"" }}{% endif %}</td>
   </tr>
   <tr>
+    <td class="label">Typ A/B:</td><td>{{ production.typ_produkcji|default:"" }}</td>
+    <td class="label">Layout:</td><td>{{ production.layout|default:"" }}</td>
+    <td class="label">Zmiana:</td><td colspan="3">{{ production.zmiany|default:"" }}</td>
+  </tr>
+  <tr>
     <td class="label">R&amp;D:</td><td>{% if ca and ca.person_rd %}{{ ca.person_rd }}{% else %}{{ production.person_rd.get_full_name|default:"" }}{% endif %}</td>
     <td class="label">SC:</td><td>{% if ca and ca.person_sc %}{{ ca.person_sc }}{% else %}{{ production.person_sc.get_full_name|default:"" }}{% endif %}</td>
     <td class="label">QL:</td><td>{% if ca and ca.person_ql %}{{ ca.person_ql }}{% else %}{{ production.person_ql.get_full_name|default:"" }}{% endif %}</td>
