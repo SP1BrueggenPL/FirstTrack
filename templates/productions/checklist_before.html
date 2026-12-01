@@ -74,6 +74,7 @@
 
             {% include "productions/_checklist_row.html" with field_status=form.order_updated_status field_uwagi=form.order_updated_uwagi label="Zlecenie produkcyjne zaktualizowane" nadzor="SC" %}
             {% include "productions/_checklist_row.html" with field_status=form.pwpr_status field_uwagi=form.pwpr_uwagi label='Znak „PWPR"' nadzor="SC" %}
+            {% include "productions/_checklist_row.html" with field_status=form.pwpr_manual_status field_uwagi=form.pwpr_manual_uwagi label="Uwaga ustaw PWPR ręcznie (w przypadku odroczenia produkcji)" nadzor="SC" %}
 
             <!-- Formularz analizy z wersją -->
             <tr>
@@ -88,7 +89,7 @@
             {% include "productions/_checklist_row.html" with field_status=form.machine_suitable_status field_uwagi=form.machine_suitable_uwagi label="Czy maszyna produkcyjna/pakująca jest przystosowana do wymogów technologicznych?" nadzor="PT / CE / PP" %}
             {% include "productions/_checklist_row.html" with field_status=form.packaging_layout_status field_uwagi=form.packaging_layout_uwagi label="Layout opakowania" nadzor="SD" %}
             {% include "productions/_checklist_row.html" with field_status=form.collective_label_status field_uwagi=form.collective_label_uwagi label="Etykieta na karton zbiorczy" nadzor="SD" %}
-            {% include "productions/_checklist_row.html" with field_status=form.date_format_status field_uwagi=form.date_format_uwagi label="Format daty" nadzor="SD" %}
+            {% include "productions/_checklist_row.html" with field_status=form.date_format_status field_uwagi=form.date_format_uwagi label="Format daty i poprawność daty" nadzor="SD" %}
             {% include "productions/_checklist_row.html" with field_status=form.bom_set_status field_uwagi=form.bom_set_uwagi label="Czy jest założony BOM?" nadzor="QA" %}
             {% include "productions/_checklist_row.html" with field_status=form.ean_etykieta_status field_uwagi=form.ean_etykieta_uwagi label="EAN - etykieta" nadzor="SD" %}
             {% include "productions/_checklist_row.html" with field_status=form.ean_karton_status field_uwagi=form.ean_karton_uwagi label="EAN - karton" nadzor="SD" %}

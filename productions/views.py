@@ -730,6 +730,7 @@ def production_detail(request, pk):
 CHECKLIST_BEFORE_ROW_FIELDS = [
     (['order_updated_status', 'order_updated_uwagi'], ['SC']),
     (['pwpr_status', 'pwpr_uwagi'], ['SC']),
+    (['pwpr_manual_status', 'pwpr_manual_uwagi'], ['SC']),
     (['analysis_form_status', 'analysis_form_version'], ['QA']),
     (['zero_sample_status', 'zero_sample_uwagi'], ['RD', 'QL']),
     (['production_card_status', 'production_card_uwagi'], ['RD', 'QA']),
@@ -782,7 +783,7 @@ for _field_names, _allowed_depts in CHECKLIST_BEFORE_ROW_FIELDS:
 # (patrz checklist_before) jest możliwe dopiero, gdy każde z nich ma wybraną
 # wartość (nie '-' / puste).
 CHECKLIST_BEFORE_STATUS_FIELDS = [
-    'order_updated_status', 'pwpr_status', 'analysis_form_status', 'zero_sample_status',
+    'order_updated_status', 'pwpr_status', 'pwpr_manual_status', 'analysis_form_status', 'zero_sample_status',
     'production_card_status', 'machine_suitable_status', 'packaging_layout_status',
     'collective_label_status', 'date_format_status', 'bom_set_status',
     'ean_etykieta_status', 'ean_karton_status', 'etykieta_umk_status', 'additional_samples_status',

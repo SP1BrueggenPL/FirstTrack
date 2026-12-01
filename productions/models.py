@@ -218,6 +218,11 @@ class ChecklistBefore(models.Model):
     order_updated_uwagi   = models.TextField(blank=True)
     pwpr_status           = models.CharField(max_length=3, choices=ITEM_STATUS, blank=True)
     pwpr_uwagi            = models.TextField(blank=True)
+    pwpr_manual_status    = models.CharField(
+        'Uwaga ustaw PWPR ręcznie (w przypadku odroczenia produkcji)',
+        max_length=3, choices=ITEM_STATUS, blank=True,
+    )
+    pwpr_manual_uwagi     = models.TextField(blank=True)
     analysis_form_status  = models.CharField(max_length=3, choices=ITEM_STATUS, blank=True)
     analysis_form_version = models.CharField('Wersja dokumentu', max_length=50, blank=True)
     zero_sample_status    = models.CharField(max_length=3, choices=ITEM_STATUS, blank=True)

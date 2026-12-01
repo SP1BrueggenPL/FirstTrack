@@ -106,8 +106,11 @@
   </tr>
   <tr>
     <td class="item">Uwaga ustaw PWPR ręcznie (w przypadku odroczenia produkcji)</td>
-    <td class="check"></td><td class="check"></td><td class="check"></td>
-    <td class="uwagi"></td><td class="nadzor">SC</td>
+    <td class="check">{% if cb and cb.pwpr_manual_status == 'tak' %}<span class="chk">✓</span>{% endif %}</td>
+    <td class="check">{% if cb and cb.pwpr_manual_status == 'nie' %}<span class="unchk">✗</span>{% endif %}</td>
+    <td class="check">{% if cb and cb.pwpr_manual_status == 'nd' %}<span class="nd-mark">–</span>{% endif %}</td>
+    <td class="uwagi">{% if cb %}{{ cb.pwpr_manual_uwagi|default:"" }}{% endif %}</td>
+    <td class="nadzor">SC</td>
   </tr>
   <tr>
     <td class="item">Czy jest formularz analizy?</td>
@@ -158,7 +161,7 @@
     <td class="nadzor">SD</td>
   </tr>
   <tr>
-    <td class="item">Format daty</td>
+    <td class="item">Format daty i poprawność daty</td>
     <td class="check">{% if cb and cb.date_format_status == 'tak' %}<span class="chk">✓</span>{% endif %}</td>
     <td class="check">{% if cb and cb.date_format_status == 'nie' %}<span class="unchk">✗</span>{% endif %}</td>
     <td class="check">{% if cb and cb.date_format_status == 'nd' %}<span class="nd-mark">–</span>{% endif %}</td>
