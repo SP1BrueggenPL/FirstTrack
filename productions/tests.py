@@ -33,7 +33,7 @@ def _make_user(username, dept, email=None):
 # tylko klikają "Zatwierdź"/"Dalej", muszą jawnie dosłać te pola.
 _FULL_CHECKLIST_BEFORE_STATUS = {
     f'{field}': 'tak' for field in [
-        'order_updated_status', 'pwpr_status', 'analysis_form_status', 'zero_sample_status',
+        'order_updated_status', 'pwpr_status', 'pwpr_manual_status', 'analysis_form_status', 'zero_sample_status',
         'production_card_status', 'machine_suitable_status', 'packaging_layout_status',
         'collective_label_status', 'date_format_status', 'bom_set_status',
         'ean_etykieta_status', 'ean_karton_status', 'etykieta_umk_status', 'additional_samples_status',
@@ -3188,6 +3188,62 @@ class ChecklistBeforeEanUmkRowsTests(TestCase):
         self.client.post(f'/{self.prod.pk}/etap1/', {'packaging_line': '', **data, 'complete': '1'})
         self.prod.refresh_from_db()
         self.assertNotEqual(self.prod.status, 'etap1')
+
+
+class ChecklistBeforePwprManualRowAndDateFormatLabelTests(TestCase):
+    """Brakujący wiersz 'Uwaga ustaw PWPR ręcznie (w przypadku odroczenia
+    produkcji)' (był już w PDF jako statyczny, niewypełnialny) oraz pełna
+    nazwa 'Format daty i poprawność daty' (było tylko 'Format daty')."""
+
+    def setUp(self):
+        self.sd = _make_user('pwprmanualsd', 'SD')
+        self.sc = _make_user('pwprmanualsc', 'SC')
+        self.prod = FirstProduction.objects.create(sap_zlecenie='1', product_name='X', scope='full')
+
+    def test_checklist_before_shows_pwpr_manual_row(self):
+        self.client.force_login(self.sd)
+        resp = self.client.get(f'/{self.prod.pk}/etap1/')
+        self.assertContains(resp, 'Uwaga ustaw PWPR ręcznie (w przypadku odroczenia produkcji)')
+
+    def test_checklist_before_shows_full_date_format_label(self):
+        self.client.force_login(self.sd)
+        resp = self.client.get(f'/{self.prod.pk}/etap1/')
+        self.assertContains(resp, 'Format daty i poprawność daty')
+
+    def test_sc_can_fill_pwpr_manual_row(self):
+        self.client.force_login(self.sc)
+        self.client.post(f'/{self.prod.pk}/etap1/', {
+            'packaging_line': '', 'pwpr_manual_status': 'tak', 'pwpr_manual_uwagi': 'Odroczono',
+        })
+        cb = self.prod.checklist_before
+        self.assertEqual(cb.pwpr_manual_status, 'tak')
+        self.assertEqual(cb.pwpr_manual_uwagi, 'Odroczono')
+
+    def test_sd_cannot_write_pwpr_manual_row(self):
+        self.client.force_login(self.sd)
+        self.client.post(f'/{self.prod.pk}/etap1/', {
+            'packaging_line': '', 'pwpr_manual_status': 'tak',
+        })
+        cb = self.prod.checklist_before
+        self.assertEqual(cb.pwpr_manual_status, '')
+
+    def test_complete_blocked_when_only_pwpr_manual_missing(self):
+        admin = User.objects.create_user(username='pwprmanualadmin', password='x', is_staff=True)
+        self.client.force_login(admin)
+        data = dict(_FULL_CHECKLIST_BEFORE_STATUS)
+        data.pop('pwpr_manual_status')
+        self.client.post(f'/{self.prod.pk}/etap1/', {'packaging_line': '', **data, 'complete': '1'})
+        self.prod.refresh_from_db()
+        self.assertNotEqual(self.prod.status, 'etap1')
+
+    def test_pdf_etap1_shows_pwpr_manual_value(self):
+        from django.template.loader import render_to_string
+        from .models import ChecklistBefore
+        cb = ChecklistBefore.objects.create(
+            production=self.prod, pwpr_manual_status='tak', pwpr_manual_uwagi='Odroczono',
+        )
+        html = render_to_string('productions/pdf/etap1.html', {'production': self.prod, 'cb': cb})
+        self.assertIn('Odroczono', html)
 
 
 class PackagingItemChoicesTests(TestCase):

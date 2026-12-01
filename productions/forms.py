@@ -357,6 +357,7 @@ class ChecklistBeforeForm(forms.ModelForm):
         widgets = {
             'order_updated_status':    forms.RadioSelect(attrs={'class': 'status-radio'}),
             'pwpr_status':             forms.RadioSelect(attrs={'class': 'status-radio'}),
+            'pwpr_manual_status':      forms.RadioSelect(attrs={'class': 'status-radio'}),
             'analysis_form_status':    forms.RadioSelect(attrs={'class': 'status-radio'}),
             'zero_sample_status':      forms.RadioSelect(attrs={'class': 'status-radio'}),
             'production_card_status':  forms.RadioSelect(attrs={'class': 'status-radio'}),
@@ -371,6 +372,7 @@ class ChecklistBeforeForm(forms.ModelForm):
             'additional_samples_status': forms.RadioSelect(attrs={'class': 'status-radio'}),
             'order_updated_uwagi':     forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
             'pwpr_uwagi':              forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
+            'pwpr_manual_uwagi':       forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
             'analysis_form_version':   forms.TextInput(attrs={'class': 'form-control form-control-sm', 'placeholder': 'Wersja dok.'}),
             'zero_sample_uwagi':       forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
             'production_card_uwagi':   forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
