@@ -396,6 +396,9 @@ _SAP_EXCEL_COLUMN_MAP = {
     'opis': 'product_name', 'krótki tekst': 'product_name',
     'krótki tekst materiału': 'product_name', 'opis/krótki tekst': 'product_name',
     'data produkcji': 'data_produkcji', 'data prod.': 'data_produkcji', 'data prod': 'data_produkcji',
+    # Format eksportu z SAP (plik od Marcina) nie ma kolumny "Data produkcji"
+    # wprost - najbliższa znaczeniowo jest planowany start wg harmonogramu.
+    'godz. rozp. wg harm.': 'data_produkcji',
 }
 
 
@@ -444,8 +447,14 @@ def _extract_sap_data_from_excel(excel_file) -> list:
     for row in rows[1:]:
         if not any(row):
             continue
+        sap_zlecenie = _normalize_sap_excel_cell(cell(row, 'sap_zlecenie'))
+        # Eksporty z SAP (np. plik od Marcina) kończą się wierszami
+        # podsumowania (same sumy ilości, bez numeru zlecenia) - pomijamy je,
+        # inaczej trafiłyby do podglądu jako puste "produkcje".
+        if not sap_zlecenie:
+            continue
         extracted.append({
-            'sap_zlecenie': _normalize_sap_excel_cell(cell(row, 'sap_zlecenie')),
+            'sap_zlecenie': sap_zlecenie,
             'sap_material': _normalize_sap_excel_cell(cell(row, 'sap_material')),
             'product_name': str(cell(row, 'product_name') or '').strip(),
             'data_produkcji': _normalize_sap_excel_date(cell(row, 'data_produkcji')),
@@ -734,7 +743,8 @@ CHECKLIST_BEFORE_ROW_FIELDS = [
     (['analysis_form_status', 'analysis_form_version'], ['QA']),
     (['zero_sample_status', 'zero_sample_uwagi'], ['RD', 'QL']),
     (['production_card_status', 'production_card_uwagi'], ['RD', 'QA']),
-    (['machine_suitable_status', 'machine_suitable_uwagi'], ['TE', 'CE', 'PP']),
+    (['machine_suitable_production_status', 'machine_suitable_production_uwagi'], ['TE', 'RD']),
+    (['machine_suitable_packaging_status', 'machine_suitable_packaging_uwagi'], ['CE', 'PP']),
     (['packaging_layout_status', 'packaging_layout_uwagi'], ['SD']),
     (['collective_label_status', 'collective_label_uwagi'], ['SD']),
     (['date_format_status', 'date_format_uwagi'], ['SD']),
@@ -784,7 +794,8 @@ for _field_names, _allowed_depts in CHECKLIST_BEFORE_ROW_FIELDS:
 # wartość (nie '-' / puste).
 CHECKLIST_BEFORE_STATUS_FIELDS = [
     'order_updated_status', 'pwpr_status', 'pwpr_manual_status', 'analysis_form_status', 'zero_sample_status',
-    'production_card_status', 'machine_suitable_status', 'packaging_layout_status',
+    'production_card_status', 'machine_suitable_production_status', 'machine_suitable_packaging_status',
+    'packaging_layout_status',
     'collective_label_status', 'date_format_status', 'bom_set_status',
     'ean_etykieta_status', 'ean_karton_status', 'etykieta_umk_status', 'additional_samples_status',
 ]
@@ -858,6 +869,15 @@ def checklist_before(request, pk):
         if form.is_valid():
             cb = form.save(commit=False)
             cb.production = prod
+            _stamp_checklist_before_confirmation(cb, request.user)
+            # EAN - karton ma sens tylko, gdy jest etykieta na karton zbiorczy
+            # - wiersz jest wtedy ukrywany w UI (patrz checklist_before.html),
+            # a tutaj wymuszane "nie dotyczy" niezależnie od tego, co faktycznie
+            # przyszło w POST (także gdy ktoś ominąłby ukrycie w przeglądarce).
+            # Po stemplowaniu potwierdzeń - to wymuszenie nie jest "wypełnieniem
+            # wiersza" przez żaden dział i nie powinno fałszywie potwierdzać SD.
+            if cb.collective_label_status != 'tak':
+                cb.ean_karton_status = 'nd'
             if 'complete' in request.POST and not _checklist_before_fully_filled(cb):
                 messages.error(
                     request,
@@ -865,7 +885,6 @@ def checklist_before(request, pk):
                     'wszystkich pól Tak/Nie/Nie dotyczy checklisty.',
                 )
                 return redirect('checklist_before', pk=pk)
-            _stamp_checklist_before_confirmation(cb, request.user)
             # Linia pakująca to pole FirstProduction, nie ChecklistBefore -
             # wpisywana tutaj (Etap I), więc zapisywana na produkcji.
             prod.packaging_line = form.cleaned_data.get('packaging_line', '')
@@ -880,8 +899,11 @@ def checklist_before(request, pk):
     if cb_locked:
         _disable_all_fields(form)
 
+    cb_complete = bool(instance) and _checklist_before_fully_filled(instance)
+
     return render(request, 'productions/checklist_before.html', {
         'form': form, 'production': prod, 'can_accept_etap2': can_accept, 'cb_locked': cb_locked,
+        'cb_complete': cb_complete,
     })
 
 
@@ -1073,10 +1095,11 @@ def _can_accept_sensory_stage(user, prod):
 
 
 def _can_accept_packaging_stage(user, prod):
-    """Zatwierdzenie pakowania (Etap III, przycisk "complete") jest
-    dodatkowo dostępne dla działów PP, CE i SD - poza akceptującym i adminem
-    (patrz _can_accept_stage)."""
-    if _can_accept_stage(user, prod):
+    """Zatwierdzenie pakowania (Etap III, przycisk "complete") jest dostępne
+    wyłącznie dla działów PP, CE i SD (plus admin) - inaczej niż sensoryka,
+    osoba akceptująca produkcję (acceptor) NIE ma tu już wyjątku, jeśli nie
+    należy do jednego z tych działów."""
+    if user.is_staff:
         return True
     dept = getattr(getattr(user, 'profile', None), 'department', '') or ''
     return dept in ('PP', 'CE', 'SD')
@@ -1117,6 +1140,35 @@ def _can_view_packaging_checklist(user):
         return True
     dept = getattr(getattr(user, 'profile', None), 'department', '') or ''
     return dept in PACKAGING_TEAM_FIELD_DEPTS.values() or dept == 'RD'
+
+
+# Etykiety wierszy checklisty przed produkcją (Etap II) - używane wyłącznie
+# do złożenia kolumny "Requirements" na checklistach sensoryki/pakowania
+# (Etap III), żeby zespół widział uwagi wpisane wcześniej, bez przypisywania
+# ich do konkretnego wiersza (patrz _checklist_before_requirements niżej).
+CHECKLIST_BEFORE_UWAGI_LABELS = [
+    ('Zlecenie produkcyjne zaktualizowane', 'order_updated_uwagi'),
+    ('Znak „PWPR”', 'pwpr_uwagi'),
+    ('Uwaga ustaw PWPR ręcznie (w przypadku odroczenia produkcji)', 'pwpr_manual_uwagi'),
+    ('Czy jest próbka zerowa?', 'zero_sample_uwagi'),
+    ('Czy jest karta produkcyjna?', 'production_card_uwagi'),
+    ('Czy maszyna produkcyjna jest przystosowana do wymogów technologicznych?', 'machine_suitable_production_uwagi'),
+    ('Czy maszyna pakująca jest przystosowana do wymogów technologicznych?', 'machine_suitable_packaging_uwagi'),
+    ('Layout opakowania', 'packaging_layout_uwagi'),
+    ('Etykieta na karton zbiorczy', 'collective_label_uwagi'),
+    ('Format daty i poprawność daty', 'date_format_uwagi'),
+    ('Czy jest założony BOM?', 'bom_set_uwagi'),
+    ('EAN - etykieta', 'ean_etykieta_uwagi'),
+    ('EAN - karton', 'ean_karton_uwagi'),
+    ('Etykieta UMK', 'etykieta_umk_uwagi'),
+    ('Wymagane dodatkowe próbki dla klienta?', 'additional_samples_uwagi'),
+]
+
+
+def _checklist_before_requirements(cb):
+    if not cb:
+        return []
+    return [(label, getattr(cb, field)) for label, field in CHECKLIST_BEFORE_UWAGI_LABELS if getattr(cb, field, '')]
 
 
 @login_required
@@ -1221,6 +1273,7 @@ def checklist_after_sensory(request, pk):
         'sig_status': _sig_status(instance, all_sigs),
         'sl_field': _sl_photo_field(prod),
         'link_form': link_form,
+        'requirements': _checklist_before_requirements(getattr(prod, 'checklist_before', None)),
         'step': 1,
     })
 
@@ -1430,6 +1483,7 @@ def checklist_after_packaging(request, pk):
         'linked_sensory': linked_sensory,
         'can_accept_stage': can_accept_stage,
         'packaging_locked': packaging_locked,
+        'requirements': _checklist_before_requirements(getattr(prod, 'checklist_before', None)),
         'step': 2,
         'next_url': next_url,
     })

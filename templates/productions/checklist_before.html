@@ -86,13 +86,14 @@
 
             {% include "productions/_checklist_row.html" with field_status=form.zero_sample_status field_uwagi=form.zero_sample_uwagi label="Czy jest próbka zerowa?" nadzor="R&D / QL" %}
             {% include "productions/_checklist_row.html" with field_status=form.production_card_status field_uwagi=form.production_card_uwagi label="Czy jest karta produkcyjna?" nadzor="R&D / QA" %}
-            {% include "productions/_checklist_row.html" with field_status=form.machine_suitable_status field_uwagi=form.machine_suitable_uwagi label="Czy maszyna produkcyjna/pakująca jest przystosowana do wymogów technologicznych?" nadzor="PT / CE / PP" %}
+            {% include "productions/_checklist_row.html" with field_status=form.machine_suitable_production_status field_uwagi=form.machine_suitable_production_uwagi label="Czy maszyna produkcyjna jest przystosowana do wymogów technologicznych?" nadzor="PT / R&D" %}
+            {% include "productions/_checklist_row.html" with field_status=form.machine_suitable_packaging_status field_uwagi=form.machine_suitable_packaging_uwagi label="Czy maszyna pakująca jest przystosowana do wymogów technologicznych?" nadzor="CE / PP" %}
             {% include "productions/_checklist_row.html" with field_status=form.packaging_layout_status field_uwagi=form.packaging_layout_uwagi label="Layout opakowania" nadzor="SD" %}
             {% include "productions/_checklist_row.html" with field_status=form.collective_label_status field_uwagi=form.collective_label_uwagi label="Etykieta na karton zbiorczy" nadzor="SD" %}
             {% include "productions/_checklist_row.html" with field_status=form.date_format_status field_uwagi=form.date_format_uwagi label="Format daty i poprawność daty" nadzor="SD" %}
             {% include "productions/_checklist_row.html" with field_status=form.bom_set_status field_uwagi=form.bom_set_uwagi label="Czy jest założony BOM?" nadzor="QA" %}
             {% include "productions/_checklist_row.html" with field_status=form.ean_etykieta_status field_uwagi=form.ean_etykieta_uwagi label="EAN - etykieta" nadzor="SD" %}
-            {% include "productions/_checklist_row.html" with field_status=form.ean_karton_status field_uwagi=form.ean_karton_uwagi label="EAN - karton" nadzor="SD" %}
+            {% include "productions/_checklist_row.html" with field_status=form.ean_karton_status field_uwagi=form.ean_karton_uwagi label="EAN - karton" nadzor="SD" row_id="row-ean-karton" %}
             {% include "productions/_checklist_row.html" with field_status=form.etykieta_umk_status field_uwagi=form.etykieta_umk_uwagi label="Etykieta UMK" nadzor="SD" %}
 
             <!-- Wydajność -->
@@ -100,9 +101,17 @@
               <td>Planowana wydajność</td>
               <td colspan="2">
                 <div class="d-flex gap-2 align-items-center">
-                  <div>{{ form.planned_yield_kg }}</div>
+                  {{ form.planned_yield_kg }}
                   <small class="text-muted">kg/h</small>
-                  <div>{{ form.planned_yield_takty }}</div>
+                </div>
+              </td>
+              <td><span class="badge bg-light text-dark">PP / R&amp;D</span></td>
+            </tr>
+            <tr>
+              <td>Planowane takty</td>
+              <td colspan="2">
+                <div class="d-flex gap-2 align-items-center">
+                  {{ form.planned_yield_takty }}
                   <small class="text-muted">taktów</small>
                 </div>
               </td>
@@ -138,12 +147,16 @@
     <button type="submit" name="save" class="btn btn-outline-primary">
       <i class="bi bi-floppy me-1"></i>Zapisz roboczo
     </button>
-    {% if can_accept_etap2 %}
+    {% if can_accept_etap2 and cb_complete %}
     <button type="submit" name="complete" class="btn btn-success">
       <i class="bi bi-check2-circle me-1"></i>Zatwierdź Etap II
     </button>
-    {% else %}
+    {% elif not can_accept_etap2 %}
     <span class="btn btn-success disabled" title="Zatwierdzenie Etapu II jest dostępne tylko dla działów R&amp;D i PP">
+      <i class="bi bi-lock me-1"></i>Zatwierdź Etap II
+    </span>
+    {% else %}
+    <span class="btn btn-success disabled" title="Zatwierdzenie jest możliwe dopiero po uzupełnieniu wszystkich pól Tak/Nie/Nie dotyczy">
       <i class="bi bi-lock me-1"></i>Zatwierdź Etap II
     </span>
     {% endif %}
@@ -156,4 +169,34 @@
     {% endif %}
   </div>
 </form>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+// EAN - karton ma sens tylko, gdy jest etykieta na karton zbiorczy - wiersz
+// jest ukrywany, gdy "Etykieta na karton zbiorczy" nie jest ustawione na
+// "Tak", i wtedy automatycznie ustawiane jest "Nie dotyczy" (wymuszane też
+// po stronie serwera, patrz checklist_before w views.py).
+(function() {
+  var row = document.getElementById('row-ean-karton');
+  var collectiveLabelInputs = document.querySelectorAll('input[name="collective_label_status"]');
+  var eanKartonInputs = document.querySelectorAll('input[name="ean_karton_status"]');
+  if (!row || !collectiveLabelInputs.length) return;
+
+  function sync() {
+    var checked = document.querySelector('input[name="collective_label_status"]:checked');
+    var show = checked && checked.value === 'tak';
+    row.hidden = !show;
+    if (!show) {
+      eanKartonInputs.forEach(function(input) {
+        input.checked = (input.value === 'nd');
+      });
+    }
+  }
+  collectiveLabelInputs.forEach(function(input) {
+    input.addEventListener('change', sync);
+  });
+  sync();
+})();
+</script>
 {% endblock %}

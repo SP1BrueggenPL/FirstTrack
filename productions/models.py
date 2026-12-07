@@ -229,8 +229,13 @@ class ChecklistBefore(models.Model):
     zero_sample_uwagi     = models.TextField(blank=True)
     production_card_status  = models.CharField(max_length=3, choices=ITEM_STATUS, blank=True)
     production_card_uwagi   = models.TextField(blank=True)
-    machine_suitable_status = models.CharField(max_length=3, choices=ITEM_STATUS, blank=True)
-    machine_suitable_uwagi  = models.TextField(blank=True)
+    # Pytanie "Czy maszyna produkcyjna/pakująca jest przystosowana..."
+    # rozbite na dwa osobne pytania wg nadzoru - produkcyjna (PT/R&D) i
+    # pakująca (CE/PP) mogą mieć różną gotowość technologiczną.
+    machine_suitable_production_status = models.CharField(max_length=3, choices=ITEM_STATUS, blank=True)
+    machine_suitable_production_uwagi  = models.TextField(blank=True)
+    machine_suitable_packaging_status  = models.CharField(max_length=3, choices=ITEM_STATUS, blank=True)
+    machine_suitable_packaging_uwagi   = models.TextField(blank=True)
     packaging_layout_status = models.CharField(max_length=3, choices=ITEM_STATUS, blank=True)
     packaging_layout_uwagi  = models.TextField(blank=True)
     collective_label_status = models.CharField(max_length=3, choices=ITEM_STATUS, blank=True)

@@ -1,0 +1,19 @@
+// Odświeżanie w czasie rzeczywistym - lista statusu podpisów ("kto już się
+// podpisał") jest co jakiś czas dociągana z serwera i podmieniana w miejscu,
+// bez przeładowania całej strony (żeby nie tracić niezapisanych danych w
+// formularzu/podpisu na canvasie).
+(function() {
+  var POLL_MS = 20000;
+  function refreshSigStatus() {
+    fetch(window.location.href, { credentials: 'same-origin' })
+      .then(function(resp) { return resp.text(); })
+      .then(function(html) {
+        var doc = new DOMParser().parseFromString(html, 'text/html');
+        var fresh = doc.getElementById('sig-status-list');
+        var current = document.getElementById('sig-status-list');
+        if (fresh && current) current.innerHTML = fresh.innerHTML;
+      })
+      .catch(function() { /* brak sieci/odpowiedzi - spróbuje przy kolejnym tyknięciu */ });
+  }
+  setInterval(refreshSigStatus, POLL_MS);
+})();

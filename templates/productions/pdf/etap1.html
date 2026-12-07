@@ -129,12 +129,20 @@
     <td class="nadzor">R&amp;D / QA</td>
   </tr>
   <tr>
-    <td class="item">Czy maszyna produkcyjna/pakująca jest przystosowana do wymogów technologicznych?</td>
-    <td class="check">{% if cb and cb.machine_suitable_status == 'tak' %}<span class="chk">✓</span>{% endif %}</td>
-    <td class="check">{% if cb and cb.machine_suitable_status == 'nie' %}<span class="unchk">✗</span>{% endif %}</td>
-    <td class="check">{% if cb and cb.machine_suitable_status == 'nd' %}<span class="nd-mark">–</span>{% endif %}</td>
-    <td class="uwagi">{% if cb %}{{ cb.machine_suitable_uwagi|default:"" }}{% endif %}</td>
-    <td class="nadzor">PT / CE / PP</td>
+    <td class="item">Czy maszyna produkcyjna jest przystosowana do wymogów technologicznych?</td>
+    <td class="check">{% if cb and cb.machine_suitable_production_status == 'tak' %}<span class="chk">✓</span>{% endif %}</td>
+    <td class="check">{% if cb and cb.machine_suitable_production_status == 'nie' %}<span class="unchk">✗</span>{% endif %}</td>
+    <td class="check">{% if cb and cb.machine_suitable_production_status == 'nd' %}<span class="nd-mark">–</span>{% endif %}</td>
+    <td class="uwagi">{% if cb %}{{ cb.machine_suitable_production_uwagi|default:"" }}{% endif %}</td>
+    <td class="nadzor">PT / R&amp;D</td>
+  </tr>
+  <tr>
+    <td class="item">Czy maszyna pakująca jest przystosowana do wymogów technologicznych?</td>
+    <td class="check">{% if cb and cb.machine_suitable_packaging_status == 'tak' %}<span class="chk">✓</span>{% endif %}</td>
+    <td class="check">{% if cb and cb.machine_suitable_packaging_status == 'nie' %}<span class="unchk">✗</span>{% endif %}</td>
+    <td class="check">{% if cb and cb.machine_suitable_packaging_status == 'nd' %}<span class="nd-mark">–</span>{% endif %}</td>
+    <td class="uwagi">{% if cb %}{{ cb.machine_suitable_packaging_uwagi|default:"" }}{% endif %}</td>
+    <td class="nadzor">CE / PP</td>
   </tr>
   <tr>
     <td class="item">Layaout opakowania</td>
@@ -195,7 +203,13 @@
   <tr>
     <td class="item">Planowana wydajność</td>
     <td class="check"></td><td class="check"></td><td class="check"></td>
-    <td class="uwagi">kg/h: {% if cb %}{{ cb.planned_yield_kg|default:"" }}{% endif %} &nbsp;&nbsp; Takty: {% if cb %}{{ cb.planned_yield_takty|default:"" }}{% endif %}</td>
+    <td class="uwagi">kg/h: {% if cb %}{{ cb.planned_yield_kg|default:"" }}{% endif %}</td>
+    <td class="nadzor">PP / R&amp;D</td>
+  </tr>
+  <tr>
+    <td class="item">Planowane takty</td>
+    <td class="check"></td><td class="check"></td><td class="check"></td>
+    <td class="uwagi">{% if cb %}{{ cb.planned_yield_takty|default:"" }}{% endif %}</td>
     <td class="nadzor">PP / R&amp;D</td>
   </tr>
   <tr>

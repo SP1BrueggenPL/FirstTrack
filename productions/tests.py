@@ -34,7 +34,8 @@ def _make_user(username, dept, email=None):
 _FULL_CHECKLIST_BEFORE_STATUS = {
     f'{field}': 'tak' for field in [
         'order_updated_status', 'pwpr_status', 'pwpr_manual_status', 'analysis_form_status', 'zero_sample_status',
-        'production_card_status', 'machine_suitable_status', 'packaging_layout_status',
+        'production_card_status', 'machine_suitable_production_status', 'machine_suitable_packaging_status',
+        'packaging_layout_status',
         'collective_label_status', 'date_format_status', 'bom_set_status',
         'ean_etykieta_status', 'ean_karton_status', 'etykieta_umk_status', 'additional_samples_status',
     ]
@@ -1334,6 +1335,28 @@ class ChecklistBeforeDepartmentLockTests(TestCase):
         self.assertFalse(resp.context['form'].fields['bom_set_status'].disabled)
 
 
+class ChecklistBeforeApproveButtonVisibilityTests(TestCase):
+    """Przycisk "Zatwierdź Etap II" ma się wyświetlać jako aktywny tylko
+    wtedy, gdy checklista jest w pełni wypełniona - inaczej (dla działu
+    uprawnionego, ale niekompletnej checklisty) pokazuje zablokowany
+    placeholder z innym komunikatem niż brak uprawnień."""
+
+    def setUp(self):
+        self.rd = _make_user('btnvisrd', 'RD')
+        self.prod = FirstProduction.objects.create(sap_zlecenie='1', product_name='X', scope='full')
+        self.client.force_login(self.rd)
+
+    def test_button_disabled_when_incomplete(self):
+        resp = self.client.get(f'/{self.prod.pk}/etap1/')
+        self.assertNotContains(resp, 'name="complete"')
+        self.assertContains(resp, 'uzupełnieniu wszystkich pól')
+
+    def test_button_active_when_complete(self):
+        ChecklistBefore.objects.create(production=self.prod, **_FULL_CHECKLIST_BEFORE_STATUS)
+        resp = self.client.get(f'/{self.prod.pk}/etap1/')
+        self.assertContains(resp, 'name="complete"')
+
+
 class ChecklistBeforeCompletenessAndLockTests(TestCase):
     """Zatwierdzenie Etapu II jest możliwe dopiero po wypełnieniu wszystkich
     pól Tak/Nie/Nie dotyczy (item #4), a po zatwierdzeniu checklista jest
@@ -1378,6 +1401,35 @@ class ChecklistBeforeCompletenessAndLockTests(TestCase):
         resp = self.client.get(f'/{self.prod.pk}/etap1/')
         self.assertContains(resp, 'zablokowana')
         self.assertTrue(resp.context['form'].fields['order_updated_status'].disabled)
+
+
+class PackagingApprovalOnlyPpCeDsTests(TestCase):
+    """Zatwierdzenie pakowania jest dostępne WYŁĄCZNIE dla działów PP/CE/SD -
+    osoba akceptująca produkcję (acceptor) z innego działu nie ma już
+    wyjątku (inaczej niż sensoryka)."""
+
+    def setUp(self):
+        self.acceptor = _make_user('pkgapprovalacceptor', 'QA')
+        self.prod = FirstProduction.objects.create(
+            sap_zlecenie='1', product_name='X', scope='packaging',
+            fert_number='F1', recipe='R1', acceptor=self.acceptor,
+        )
+
+    def test_acceptor_from_other_department_cannot_approve_packaging(self):
+        self.client.force_login(self.acceptor)
+        self.client.get(f'/{self.prod.pk}/etap2/pakowanie/')
+        self.prod.refresh_from_db()
+        packaging_items = self.prod.checklist_after.packaging_items.all()
+        resp = self.client.post(f'/{self.prod.pk}/etap2/pakowanie/', {
+            'packaging-TOTAL_FORMS': str(packaging_items.count()),
+            'packaging-INITIAL_FORMS': str(packaging_items.count()),
+            **{f'packaging-{i}-id': str(pi.pk) for i, pi in enumerate(packaging_items)},
+            **_formset_status_fields('packaging', packaging_items),
+            'complete': '1',
+        })
+        self.assertEqual(resp.status_code, 302)
+        self.prod.refresh_from_db()
+        self.assertNotEqual(self.prod.status, 'etap2')
 
 
 class PackagingChecklistCompletenessAndLockTests(TestCase):
@@ -2088,9 +2140,9 @@ class ReleaseProductionRestrictedToSdCeTests(TestCase):
 
 
 class MachineSuitableNadzorLabelTests(TestCase):
-    """Wiersz "Czy maszyna produkcyjna/pakująca jest przystosowana..." ma
-    pokazywać wspólnie nadzorujące działy PT / CE / PP - zarówno w checkliście
-    jak i w wygenerowanym PDF-ie Etapu I i Etapu III."""
+    """Pytanie o przystosowanie maszyny jest rozbite na dwa osobne wiersze wg
+    nadzoru - produkcyjna (PT / R&D) i pakująca (CE / PP) - zarówno w
+    checkliście jak i w wygenerowanym PDF-ie Etapu I i Etapu III."""
 
     def setUp(self):
         self.sd = _make_user('sduser', 'SD')
@@ -2098,11 +2150,16 @@ class MachineSuitableNadzorLabelTests(TestCase):
         self.prod = FirstProduction.objects.create(
             sap_zlecenie='1', product_name='X', scope='full')
 
-    def test_checklist_before_shows_pt_ce_pp(self):
+    def test_checklist_before_shows_split_nadzor(self):
+        # Literał przekazany przez {% include ... with nadzor="..." %} jest
+        # traktowany jako bezpieczny przez silnik szablonów - renderuje się
+        # bez escapowania "&" (inaczej niż w PDF, gdzie "&amp;" jest wpisane
+        # wprost w HTML szablonu).
         resp = self.client.get(f'/{self.prod.pk}/etap1/')
-        self.assertContains(resp, 'PT / CE / PP')
+        self.assertContains(resp, 'PT / R&D')
+        self.assertContains(resp, 'CE / PP')
 
-    def test_pdf_etap1_shows_pt_ce_pp(self):
+    def test_pdf_etap1_shows_split_nadzor(self):
         # Ostateczna odpowiedź to binarny, skompresowany PDF (WeasyPrint) -
         # zwykły tekst nie występuje w bajtach strumienia. Renderujemy więc
         # bezpośrednio szablon (ten sam, którego używa widok pdf_etap1) i
@@ -2110,16 +2167,18 @@ class MachineSuitableNadzorLabelTests(TestCase):
         from django.template.loader import render_to_string
         cb = getattr(self.prod, 'checklist_before', None)
         html = render_to_string('productions/pdf/etap1.html', {'production': self.prod, 'cb': cb})
-        self.assertIn('PT / CE / PP', html)
+        self.assertIn('PT / R&amp;D', html)
+        self.assertIn('CE / PP', html)
 
-    def test_pdf_etap3_shows_pt_ce_pp(self):
+    def test_pdf_etap3_shows_split_nadzor(self):
         from django.template.loader import render_to_string
         cb = getattr(self.prod, 'checklist_before', None)
         html = render_to_string('productions/pdf/etap3.html', {
             'production': self.prod, 'cb': cb, 'ca': None,
             'sensory': [], 'packaging': [], 'team_signatures': [], 'sl_photo': None, 'photo_uris': [],
         })
-        self.assertIn('PT / CE / PP', html)
+        self.assertIn('PT / R&amp;D', html)
+        self.assertIn('CE / PP', html)
 
     def test_pdf_etap1_nadzor_labels_have_no_explanatory_text(self):
         # Kolumna Nadzór ma pokazywać tylko skróty działów ("R&D / QL",
@@ -2131,42 +2190,53 @@ class MachineSuitableNadzorLabelTests(TestCase):
 
 
 class MachineSuitableRowMultiDeptEditTests(TestCase):
-    """Wiersz "Czy maszyna..." jest teraz nadzorowany wspólnie przez PT, CE
-    i PP - każdy z tych działów może go edytować i każdy dostaje własne pole
-    potwierdzenia w PDF (confirm_te/confirm_ce/confirm_pp)."""
+    """Wiersz maszyny produkcyjnej jest nadzorowany przez PT i R&D, wiersz
+    maszyny pakującej przez CE i PP - każdy z tych działów może edytować
+    tylko swój wiersz."""
 
     def setUp(self):
         self.prod = FirstProduction.objects.create(
             sap_zlecenie='1', product_name='X', scope='full')
 
-    def _can_edit(self, dept):
-        user = _make_user(f'{dept.lower()}user', dept)
+    def _disabled(self, dept, field):
+        import uuid
+        user = _make_user(f'{dept.lower()}user{uuid.uuid4().hex[:6]}', dept)
         self.client.force_login(user)
         resp = self.client.get(f'/{self.prod.pk}/etap1/')
-        return not resp.context['form'].fields['machine_suitable_status'].disabled
+        return resp.context['form'].fields[field].disabled
 
-    def test_pt_ce_pp_can_all_edit_the_row(self):
-        self.assertTrue(self._can_edit('TE'))
-        self.assertTrue(self._can_edit('CE'))
-        self.assertTrue(self._can_edit('PP'))
+    def test_pt_rd_can_edit_production_row(self):
+        self.assertFalse(self._disabled('TE', 'machine_suitable_production_status'))
+        self.assertFalse(self._disabled('RD', 'machine_suitable_production_status'))
 
-    def test_unrelated_department_cannot_edit_the_row(self):
-        self.assertFalse(self._can_edit('SD'))
+    def test_ce_pp_can_edit_packaging_row(self):
+        self.assertFalse(self._disabled('CE', 'machine_suitable_packaging_status'))
+        self.assertFalse(self._disabled('PP', 'machine_suitable_packaging_status'))
+
+    def test_ce_cannot_edit_production_row(self):
+        self.assertTrue(self._disabled('CE', 'machine_suitable_production_status'))
+
+    def test_pt_cannot_edit_packaging_row(self):
+        self.assertTrue(self._disabled('TE', 'machine_suitable_packaging_status'))
+
+    def test_unrelated_department_cannot_edit_either_row(self):
+        self.assertTrue(self._disabled('SD', 'machine_suitable_production_status'))
+        self.assertTrue(self._disabled('SD', 'machine_suitable_packaging_status'))
 
     def test_ce_user_saving_stamps_confirm_ce(self):
         ce = _make_user('ceuser', 'CE')
         self.client.force_login(ce)
         resp = self.client.post(f'/{self.prod.pk}/etap1/', {
-            'save': '1', 'machine_suitable_status': 'tak',
+            'save': '1', 'machine_suitable_packaging_status': 'tak',
         })
         self.assertEqual(resp.status_code, 302, resp.context['form'].errors if resp.status_code == 200 else None)
         cb = self.prod.checklist_before
         self.assertEqual(cb.confirm_ce, ce.get_full_name())
-        self.assertEqual(cb.machine_suitable_status, 'tak')
+        self.assertEqual(cb.machine_suitable_packaging_status, 'tak')
 
 
 class MachineSuitableRowLockDeptCodeTests(TestCase):
-    """Dział nadzorujący wiersz "Czy maszyna..." to PT, którego wewnętrzny
+    """Dział nadzorujący wiersz maszyny produkcyjnej to PT, którego wewnętrzny
     kod w DEPT_CHOICES to 'TE' (nie 'PT') - blokada edycji wiersza musi
     porównywać się do właściwego kodu, inaczej prawdziwy użytkownik działu
     PT nigdy nie mógłby edytować własnego wiersza."""
@@ -2179,16 +2249,16 @@ class MachineSuitableRowLockDeptCodeTests(TestCase):
     def test_pt_department_user_can_edit_machine_suitable_row(self):
         self.client.force_login(self.pt)
         resp = self.client.get(f'/{self.prod.pk}/etap1/')
-        self.assertFalse(resp.context['form'].fields['machine_suitable_status'].disabled)
+        self.assertFalse(resp.context['form'].fields['machine_suitable_production_status'].disabled)
 
     def test_pt_department_user_edit_is_saved(self):
         self.client.force_login(self.pt)
         resp = self.client.post(f'/{self.prod.pk}/etap1/', {
-            'save': '1', 'machine_suitable_status': 'tak',
+            'save': '1', 'machine_suitable_production_status': 'tak',
         })
         self.assertEqual(resp.status_code, 302, resp.context['form'].errors if resp.status_code == 200 else None)
         cb = self.prod.checklist_before
-        self.assertEqual(cb.machine_suitable_status, 'tak')
+        self.assertEqual(cb.machine_suitable_production_status, 'tak')
 
 
 class ChecklistBeforeStaffMultiDeptConfirmationTests(TestCase):
@@ -2210,7 +2280,7 @@ class ChecklistBeforeStaffMultiDeptConfirmationTests(TestCase):
             'save': '1',
             'order_updated_status': 'tak',     # SC
             'zero_sample_status': 'tak',       # RD, QL
-            'machine_suitable_status': 'tak',  # TE (PT)
+            'machine_suitable_production_status': 'tak',  # TE (PT), RD
         })
         self.assertEqual(resp.status_code, 302, resp.context['form'].errors if resp.status_code == 200 else None)
         cb = self.prod.checklist_before
@@ -2439,6 +2509,44 @@ class SAPExcelNormalizationTests(TestCase):
         self.assertEqual(rows[0]['sap_material'], '124886')
         self.assertEqual(rows[0]['product_name'], 'Produkt X QSL')
         self.assertEqual(rows[0]['data_produkcji'], '2026-11-02')
+
+    def test_extract_from_excel_maps_sap_export_date_column(self):
+        # Eksport z SAP (plik od Marcina) nie ma kolumny "Data produkcji"
+        # wprost - ma "Godz. rozp. wg harm." (planowany start wg harmonogramu).
+        from .views import _extract_sap_data_from_excel
+        import openpyxl
+        import datetime
+        from io import BytesIO
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(['Zlecenie', 'Nr materiału', 'Krótki tekst materiału', 'Godz. rozp. wg harm.'])
+        ws.append(['11368902', '125523', 'LI CF FFL Yoghurt 30x250gDOY RAC', datetime.datetime(2026, 12, 7)])
+        buf = BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        rows = _extract_sap_data_from_excel(buf)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['sap_zlecenie'], '11368902')
+        self.assertEqual(rows[0]['data_produkcji'], '2026-12-07')
+
+    def test_extract_from_excel_skips_summary_rows_with_blank_zlecenie(self):
+        # Eksporty z SAP kończą się wierszami podsumowania (sumy ilości, bez
+        # numeru zlecenia) - mają zostać pominięte, mimo że inne komórki w
+        # tym wierszu nie są puste (więc zwykłe `any(row)` by ich nie odfiltrowało).
+        from .views import _extract_sap_data_from_excel
+        import openpyxl
+        from io import BytesIO
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append(['Zlecenie', 'Nr materiału', 'Krótki tekst materiału', 'Data produkcji'])
+        ws.append(['11366717', '124886', 'Produkt X', '02.11.2026'])
+        ws.append(['', '', '', '', 30000, 'KG'])
+        buf = BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+        rows = _extract_sap_data_from_excel(buf)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['sap_zlecenie'], '11366717')
 
     def test_extract_from_excel_falls_back_to_column_order_for_unknown_header(self):
         from .views import _extract_sap_data_from_excel
@@ -3162,10 +3270,13 @@ class ChecklistBeforeEanUmkRowsTests(TestCase):
         self.prod = FirstProduction.objects.create(sap_zlecenie='1', product_name='X', scope='full')
 
     def test_sd_can_fill_ean_and_umk_rows(self):
+        # EAN - karton ma znaczenie tylko, gdy jest etykieta na karton
+        # zbiorczy (patrz EanKartonHiddenWithoutCollectiveLabelTests) - stąd
+        # collective_label_status='tak' tutaj, żeby 'nie' faktycznie się zapisało.
         self.client.force_login(self.sd)
         self.client.post(f'/{self.prod.pk}/etap1/', {
-            'packaging_line': '', 'ean_etykieta_status': 'tak', 'ean_karton_status': 'nie',
-            'etykieta_umk_status': 'nd',
+            'packaging_line': '', 'ean_etykieta_status': 'tak', 'collective_label_status': 'tak',
+            'ean_karton_status': 'nie', 'etykieta_umk_status': 'nd',
         })
         cb = self.prod.checklist_before
         self.assertEqual(cb.ean_etykieta_status, 'tak')
@@ -3188,6 +3299,38 @@ class ChecklistBeforeEanUmkRowsTests(TestCase):
         self.client.post(f'/{self.prod.pk}/etap1/', {'packaging_line': '', **data, 'complete': '1'})
         self.prod.refresh_from_db()
         self.assertNotEqual(self.prod.status, 'etap1')
+
+
+class EanKartonForcedNieDotyczyTests(TestCase):
+    """EAN - karton ma sens tylko, gdy jest etykieta na karton zbiorczy -
+    jeśli 'Etykieta na karton zbiorczy' nie jest 'Tak', EAN - karton jest
+    wymuszane na 'Nie dotyczy' niezależnie od tego, co przyszło w POST."""
+
+    def setUp(self):
+        self.admin = User.objects.create_user(username='eankartonadmin', password='x', is_staff=True)
+        self.prod = FirstProduction.objects.create(sap_zlecenie='1', product_name='X', scope='full')
+        self.client.force_login(self.admin)
+
+    def test_ean_karton_forced_nd_when_collective_label_not_tak(self):
+        self.client.post(f'/{self.prod.pk}/etap1/', {
+            'packaging_line': '', 'collective_label_status': 'nie', 'ean_karton_status': 'tak',
+        })
+        cb = self.prod.checklist_before
+        self.assertEqual(cb.ean_karton_status, 'nd')
+
+    def test_ean_karton_forced_nd_when_collective_label_blank(self):
+        self.client.post(f'/{self.prod.pk}/etap1/', {
+            'packaging_line': '', 'ean_karton_status': 'tak',
+        })
+        cb = self.prod.checklist_before
+        self.assertEqual(cb.ean_karton_status, 'nd')
+
+    def test_ean_karton_kept_when_collective_label_tak(self):
+        self.client.post(f'/{self.prod.pk}/etap1/', {
+            'packaging_line': '', 'collective_label_status': 'tak', 'ean_karton_status': 'nie',
+        })
+        cb = self.prod.checklist_before
+        self.assertEqual(cb.ean_karton_status, 'nie')
 
 
 class ChecklistBeforePwprManualRowAndDateFormatLabelTests(TestCase):

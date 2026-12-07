@@ -253,6 +253,14 @@ class FirstProductionForm(forms.ModelForm):
         for field_name in ('fert_number', 'recipe'):
             self.fields[field_name].required = False
 
+        # Numer FERT jest wpisywany tylko raz, przy tworzeniu nowej produkcji -
+        # pole jest ukryte na ekranie edycji (patrz production_form.html), więc
+        # formularz edycji go w ogóle nie wysyła. disabled=True zachowuje
+        # dotychczasową wartość mimo braku pola w POST (patrz niżej), zamiast
+        # pozwolić jej "wyzerować się" przy każdej edycji.
+        if self.instance.pk:
+            self.fields['fert_number'].disabled = True
+
         # disabled=True (nie tylko ukrycie w szablonie) - Django ignoruje
         # przesłaną wartość i przy zapisie zachowuje dotychczasową (patrz
         # BaseForm._clean_fields), więc ograniczenie działa nawet gdyby ktoś
@@ -361,7 +369,8 @@ class ChecklistBeforeForm(forms.ModelForm):
             'analysis_form_status':    forms.RadioSelect(attrs={'class': 'status-radio'}),
             'zero_sample_status':      forms.RadioSelect(attrs={'class': 'status-radio'}),
             'production_card_status':  forms.RadioSelect(attrs={'class': 'status-radio'}),
-            'machine_suitable_status': forms.RadioSelect(attrs={'class': 'status-radio'}),
+            'machine_suitable_production_status': forms.RadioSelect(attrs={'class': 'status-radio'}),
+            'machine_suitable_packaging_status':  forms.RadioSelect(attrs={'class': 'status-radio'}),
             'packaging_layout_status': forms.RadioSelect(attrs={'class': 'status-radio'}),
             'collective_label_status': forms.RadioSelect(attrs={'class': 'status-radio'}),
             'date_format_status':      forms.RadioSelect(attrs={'class': 'status-radio'}),
@@ -376,7 +385,8 @@ class ChecklistBeforeForm(forms.ModelForm):
             'analysis_form_version':   forms.TextInput(attrs={'class': 'form-control form-control-sm', 'placeholder': 'Wersja dok.'}),
             'zero_sample_uwagi':       forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
             'production_card_uwagi':   forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
-            'machine_suitable_uwagi':  forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
+            'machine_suitable_production_uwagi': forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
+            'machine_suitable_packaging_uwagi':  forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
             'packaging_layout_uwagi':  forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
             'collective_label_uwagi':  forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
             'date_format_uwagi':       forms.TextInput(attrs={'class': 'form-control form-control-sm'}),

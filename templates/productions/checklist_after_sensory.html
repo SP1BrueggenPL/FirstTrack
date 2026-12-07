@@ -134,38 +134,43 @@
     </div>
   </div>
 
-  <!-- Parametry sensoryczne -->
-  <div class="card mb-3">
-    <div class="card-header"><i class="bi bi-eyedropper me-2"></i>Parametry sensoryczne produktu</div>
-    <div class="card-body p-0">
-      <div class="table-responsive">
-        <table class="table checklist-table mb-0">
-          <thead class="table-light">
-            <tr>
-              <th style="width:18%">Parametr</th>
-              <th>Tak / Nie / N/D</th>
-              <th>Uwagi</th>
-              <th>Korekta</th>
-              <th>Kto?</th>
-              <th>Kiedy?</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for f in sensory_fs %}
-              {{ f.id }}
-              <tr>
-                <td class="fw-semibold">{{ f.instance.get_param_display }}</td>
-                <td>{% include "productions/_status_radio.html" with field=f.status %}</td>
-                <td>{{ f.uwagi }}</td>
-                <td>{{ f.korekta }}</td>
-                <td>{{ f.kto }}</td>
-                <td>{{ f.kiedy }}</td>
-              </tr>
-            {% endfor %}
-          </tbody>
-        </table>
+  <div class="row">
+    <div class="col-lg-8">
+      <!-- Parametry sensoryczne -->
+      <div class="card mb-3">
+        <div class="card-header"><i class="bi bi-eyedropper me-2"></i>Parametry sensoryczne produktu</div>
+        <div class="card-body p-0">
+          <div class="table-responsive">
+            <table class="table checklist-table mb-0">
+              <thead class="table-light">
+                <tr>
+                  <th style="width:18%">Parametr</th>
+                  <th>Tak / Nie / N/D</th>
+                  <th>Uwagi</th>
+                  <th>Korekta</th>
+                  <th>Kto?</th>
+                  <th>Kiedy?</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for f in sensory_fs %}
+                  {{ f.id }}
+                  <tr>
+                    <td class="fw-semibold">{{ f.instance.get_param_display }}</td>
+                    <td>{% include "productions/_status_radio.html" with field=f.status %}</td>
+                    <td>{{ f.uwagi }}</td>
+                    <td>{{ f.korekta }}</td>
+                    <td>{{ f.kto }}</td>
+                    <td>{{ f.kiedy }}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
     </div>
+    {% include "productions/_requirements_column.html" %}
   </div>
 
   <!-- Wyniki -->
@@ -253,7 +258,7 @@
       {{ form.sig_sd }}{{ form.sig_pp }}{{ form.sig_ce }}{{ form.sig_te }}
       {% if sig_status %}
       <!-- Status - kto już się podpisał (bez pokazywania cudzych podpisów) -->
-      <ul class="list-unstyled small mb-3">
+      <ul class="list-unstyled small mb-3" id="sig-status-list">
         {% for role, person, signed in sig_status %}
         <li class="mb-1">
           {% if person.pk == request.user.pk %}<strong>{% endif %}
@@ -342,5 +347,6 @@
 {% block extra_js %}
 <script>
 {% include "productions/_sig_canvas_js.html" %}
+{% include "productions/_sig_status_autorefresh.html" %}
 </script>
 {% endblock %}

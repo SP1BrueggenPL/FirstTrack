@@ -54,6 +54,7 @@
             Decyduje, czy w Etapie II bierze udział sensoryka, pakowanie, czy obie części.
           </div>
         </div>
+        {% if not production %}
         <div class="col-md-3" id="fert-number-wrap">
           <label class="form-label fw-semibold small">
             Numer FERT{% if form.fert_number.field.required %} *{% endif %}
@@ -61,6 +62,7 @@
           {{ form.fert_number }}
           {% if form.fert_number.errors %}<div class="text-danger small">{{ form.fert_number.errors }}</div>{% endif %}
         </div>
+        {% endif %}
       </div>
       <div class="row g-2 mt-2">
         <div class="col-md-3">
