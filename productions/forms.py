@@ -187,6 +187,42 @@ def _person_field(dept_code, label, empty_label='Nie dotyczy'):
     return f
 
 
+class _PersonOrNAField(forms.ModelChoiceField):
+    """Jak _person_field, ale z dodatkową, jawną opcją "Nie dotyczy" (wartość
+    specjalna 'na') odróżnioną od pustego wyboru ("---" - nierozstrzygnięte).
+    Zwykły ModelChoiceField nie rozróżnia "nikogo nie wybrano" od "świadomie
+    nie dotyczy" (oba to pusty wybór), a przy zatwierdzaniu pakowania trzeba
+    wymusić jawną decyzję dla każdej roli (patrz
+    _packaging_signatures_resolved i _apply_packaging_team_selection w
+    views.py)."""
+
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault('empty_label', '---')
+        super().__init__(*args, **kwargs)
+
+    def to_python(self, value):
+        if value == 'na':
+            return 'na'
+        return super().to_python(value)
+
+    def _get_choices(self):
+        base = list(forms.ModelChoiceField._get_choices(self))
+        return [base[0], ('na', 'Nie dotyczy'), *base[1:]] if base else base
+
+    choices = property(_get_choices, forms.ChoiceField.choices.fset)
+
+
+def _person_or_na_field(dept_code, label):
+    return _PersonOrNAField(
+        queryset=User.objects.filter(profile__department=dept_code)
+                             .select_related('profile')
+                             .order_by('last_name', 'first_name'),
+        required=False,
+        label=label,
+        widget=forms.Select(attrs={'class': 'form-select form-select-sm person-select'}),
+    )
+
+
 # "Szczegółowe informacje"/"Numery" - pola edytowalne tylko przez dział
 # nadzorujący (poza "komentarz", edytowalny przez każdego). Ten sam wzorzec
 # blokowania (disabled=True) co CHECKLIST_BEFORE_ROW_FIELDS w views.py.
@@ -440,6 +476,15 @@ PACKAGING_TEAM_FIELD_DEPTS = {
     'person_ql': 'QL', 'person_ce': 'CE',
 }
 
+# Pakowanie jest jedynym etapem z jawnym stanem "nie dotyczy" (patrz
+# _PersonOrNAField) - mapuje pole wyboru osoby na odpowiadające mu pole
+# FirstProduction.pkg_na_* (patrz _apply_packaging_team_selection i
+# _packaging_signatures_resolved w views.py).
+PACKAGING_TEAM_NA_FIELDS = {
+    'person_sd': 'pkg_na_sd', 'person_pp': 'pkg_na_pp', 'person_qa': 'pkg_na_qa',
+    'person_ql': 'pkg_na_ql', 'person_ce': 'pkg_na_ce',
+}
+
 
 def _lock_team_fields_to_department(form, user, field_depts):
     """Każda rola w zespole jest wybierana tylko przez osobę z tego samego
@@ -514,11 +559,14 @@ class ChecklistAfterSensoryForm(forms.ModelForm):
 
 # Krok 2 – pakowanie
 class ChecklistAfterPackagingForm(forms.ModelForm):
-    person_sd = _person_field('SD', 'SD')
-    person_pp = _person_field('PP', 'PP')
-    person_qa = _person_field('QA', 'QA')
-    person_ql = _person_field('QL', 'QL')
-    person_ce = _person_field('CE', 'CE')
+    # Pola tri-state (osoba / "nie dotyczy" / "---" nierozstrzygnięte) -
+    # zatwierdzenie pakowania wymaga jawnej decyzji dla każdej roli, patrz
+    # _PersonOrNAField i PACKAGING_TEAM_NA_FIELDS wyżej.
+    person_sd = _person_or_na_field('SD', 'SD')
+    person_pp = _person_or_na_field('PP', 'PP')
+    person_qa = _person_or_na_field('QA', 'QA')
+    person_ql = _person_or_na_field('QL', 'QL')
+    person_ce = _person_or_na_field('CE', 'CE')
 
     def __init__(self, *args, production=None, user=None, **kwargs):
         super().__init__(*args, **kwargs)
@@ -528,12 +576,18 @@ class ChecklistAfterPackagingForm(forms.ModelForm):
             # sensoryka/pakowanie to osobne wiersze FirstProduction, więc bez
             # tego automatycznego przeniesienia pakowanie musiałoby wybierać je
             # jeszcze raz. Wynik jest tylko podpowiedzią - nadal można zmienić.
+            # Jawne "nie dotyczy" ma pierwszeństwo przed podpowiedzią - to
+            # świadoma decyzja, której podpowiedź z sensoryki nie powinna
+            # cichcem nadpisywać.
             source = production
             if not any(getattr(production, f) for f in ('person_sd', 'person_qa', 'person_ce')) and production.linked_production:
                 source = production.linked_production
             for field_name in team_fields:
-                value = getattr(production, field_name) or getattr(source, field_name)
-                self.initial[field_name] = value
+                if getattr(production, PACKAGING_TEAM_NA_FIELDS[field_name], False):
+                    self.initial[field_name] = 'na'
+                else:
+                    value = getattr(production, field_name) or getattr(source, field_name)
+                    self.initial[field_name] = value
         _use_full_name_labels(self, *team_fields)
         _lock_team_fields_to_department(self, user, PACKAGING_TEAM_FIELD_DEPTS)
 
@@ -603,16 +657,23 @@ class ChecklistAfterAcceptanceForm(forms.ModelForm):
 ChecklistAfterHeaderForm = ChecklistAfterSensoryForm
 
 
-# Etap V – kontrola kartonów u klienta (opcjonalny, po Zwolnieniu)
+# Etap V – Zwolnienie do sprzedaży (opcjonalny, po Etapie IV)
 class PostReleaseChecklistForm(forms.ModelForm):
+    # Zadeklarowane jawnie (nie przez ModelForm), tak jak
+    # lab_samples_delivered na ChecklistAfterSensoryForm - CharField z
+    # choices i blank=True dostałoby automatycznie doklejoną pustą opcję w
+    # RadioSelect, mimo że ma tylko dwie sensowne wartości (Tak/Nie).
+    final_acceptance_status = forms.ChoiceField(
+        choices=[('tak', 'Tak'), ('nie', 'Nie')], required=False,
+        label='Finalna akceptacja?',
+        widget=forms.RadioSelect(attrs={'class': 'status-radio'}),
+    )
+
     class Meta:
         model = PostReleaseChecklist
-        fields = ['delivered_status', 'checked_status', 'condition_status', 'comment']
+        fields = ['sluza_status', 'final_acceptance_status']
         widgets = {
-            'delivered_status': forms.RadioSelect(attrs={'class': 'status-radio'}),
-            'checked_status':   forms.RadioSelect(attrs={'class': 'status-radio'}),
-            'condition_status': forms.RadioSelect(attrs={'class': 'status-radio'}),
-            'comment': forms.Textarea(attrs={'class': 'form-control form-control-sm', 'rows': 2}),
+            'sluza_status': forms.RadioSelect(attrs={'class': 'status-radio'}),
         }
 
 

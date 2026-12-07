@@ -34,7 +34,7 @@ from .forms import (
     SensoryParamFormSet, PackagingItemFormSet,
     UserCreateForm, UserEditForm, UserChipForm, UserImportRowForm, UserBulkImportForm,
     NotificationRecipientForm,
-    SENSORY_TEAM_FIELD_DEPTS, PACKAGING_TEAM_FIELD_DEPTS,
+    SENSORY_TEAM_FIELD_DEPTS, PACKAGING_TEAM_FIELD_DEPTS, PACKAGING_TEAM_NA_FIELDS,
 )
 
 logger = logging.getLogger(__name__)
@@ -1071,6 +1071,61 @@ def _apply_team_selection(prod, form, field_names):
         prod.save(update_fields=list(field_names))
 
 
+def _apply_packaging_team_selection(prod, form):
+    """Jak _apply_team_selection, ale pola zespołu pakowania są tri-state
+    (_PersonOrNAField w forms.py) - cleaned_data to None (nierozstrzygnięte,
+    "---"), 'na' (jawnie nie dotyczy) albo User (przypisana osoba) - trzeba
+    to rozbić na dwa pola modelu: person_* i PACKAGING_TEAM_NA_FIELDS[...]."""
+    changed = []
+    for person_field, na_field in PACKAGING_TEAM_NA_FIELDS.items():
+        if person_field not in form.cleaned_data:
+            continue
+        value = form.cleaned_data[person_field]
+        new_person = value if value not in (None, 'na') else None
+        new_na = value == 'na'
+        if getattr(prod, person_field) != new_person:
+            setattr(prod, person_field, new_person)
+            changed.append(person_field)
+        if getattr(prod, na_field) != new_na:
+            setattr(prod, na_field, new_na)
+            changed.append(na_field)
+    if changed:
+        prod.save(update_fields=changed)
+
+
+def _packaging_signatures_resolved(form, ca):
+    """Przed zatwierdzeniem pakowania (patrz _can_accept_packaging_stage)
+    każda z 5 ról zespołu pakowania (PACKAGING_SIG_FIELDS) musi być jawnie
+    rozstrzygnięta - przypisana osoba, która złożyła podpis, albo jawne "nie
+    dotyczy" - inaczej nie przepuszcza zatwierdzenia."""
+    for role, sig_field, person_field in PACKAGING_SIG_FIELDS:
+        value = form.cleaned_data.get(person_field)
+        if value == 'na':
+            continue
+        if not value or not getattr(ca, sig_field):
+            return False
+    return True
+
+
+def _packaging_sig_status(prod, instance):
+    """Status wszystkich 5 ról zespołu pakowania do pokazania na stronie -
+    inaczej niż _sig_status (sensoryka), pokazuje też role bez przypisanej
+    osoby ("---") i jawne "nie dotyczy", żeby było widać, co jeszcze blokuje
+    zatwierdzenie (patrz _packaging_signatures_resolved)."""
+    result = []
+    for role, sig_field, person_field in PACKAGING_SIG_FIELDS:
+        person = getattr(prod, person_field)
+        if getattr(prod, PACKAGING_TEAM_NA_FIELDS[person_field], False):
+            result.append((role, None, 'na'))
+        elif person is None:
+            result.append((role, None, 'unassigned'))
+        elif getattr(instance, sig_field):
+            result.append((role, person, 'signed'))
+        else:
+            result.append((role, person, 'unsigned'))
+    return result
+
+
 def _can_accept_stage(user, prod):
     """Zatwierdzenie checklisty sensoryki/pakowania (przejście do kolejnego
     etapu - przyciski "next"/"complete") jest dostępne tylko dla osoby
@@ -1443,13 +1498,20 @@ def checklist_after_packaging(request, pk):
                     'dla każdej pozycji pakowania.',
                 )
                 return redirect(f"{reverse('checklist_after_packaging', args=[pk])}{'?next=' + next_url if next_url else ''}")
+            if 'complete' in request.POST and not _packaging_signatures_resolved(form, ca):
+                messages.error(
+                    request,
+                    'Zatwierdzenie pakowania wymaga podpisu albo jawnego oznaczenia "Nie dotyczy" '
+                    'dla każdej roli zespołu (SD, PP, QA, QL, CE).',
+                )
+                return redirect(f"{reverse('checklist_after_packaging', args=[pk])}{'?next=' + next_url if next_url else ''}")
             if 'complete' in request.POST:
                 ca.completed_at = timezone.now()
                 prod.status = 'etap2'
                 prod.save()
             ca.save()
             packaging_fs.save()
-            _apply_team_selection(prod, form, _PACKAGING_TEAM_FIELDS)
+            _apply_packaging_team_selection(prod, form)
             # Etap pakowania nie generuje już własnego maila - jego treść
             # trafia dodatkowo do końcowego maila ze zwolnieniem (Etap III).
             messages.success(request, 'Etap III zatwierdzony.' if 'complete' in request.POST else 'Checklista pakowania zapisana.')
@@ -1471,6 +1533,9 @@ def checklist_after_packaging(request, pk):
         for f in packaging_fs.forms:
             _disable_all_fields(f)
 
+    packaging_sig_status = _packaging_sig_status(prod, instance)
+    packaging_signatures_resolved = all(state in ('na', 'signed') for _, _, state in packaging_sig_status)
+
     return render(request, 'productions/checklist_after_packaging.html', {
         'form': form,
         'packaging_fs': packaging_fs,
@@ -1479,7 +1544,8 @@ def checklist_after_packaging(request, pk):
         'unsigned_sig_fields': unsigned,
         'all_sig_fields': all_sigs,
         'my_sig_field': my_sig_field,
-        'sig_status': _sig_status(instance, all_sigs),
+        'packaging_sig_status': packaging_sig_status,
+        'packaging_signatures_resolved': packaging_signatures_resolved,
         'linked_sensory': linked_sensory,
         'can_accept_stage': can_accept_stage,
         'packaging_locked': packaging_locked,
@@ -1508,7 +1574,7 @@ def _linked_target_for_stage(prod, stage):
 
 
 def _can_release(user):
-    """Etap IV (akceptacja SD, zwolnienie do sprzedaży) jest dostępny tylko
+    """Etap IV (Zwolnienie do produkcji - decyzja SD) jest dostępny tylko
     dla działu SD - grupy, która faktycznie zwalnia produkcję."""
     if user.is_staff:
         return True
@@ -1517,7 +1583,7 @@ def _can_release(user):
 
 
 def _can_fill_post_release(user):
-    """Etap V (kontrola kartonów u klienta, po Zwolnieniu) jest niezależnym,
+    """Etap V (Zwolnienie do sprzedaży, po Etapie IV) jest niezależnym,
     opcjonalnym krokiem wypełnianym wyłącznie przez Sprzedaż (SD)."""
     if user.is_staff:
         return True
@@ -1531,7 +1597,7 @@ def release_production(request, pk):
     if not _can_release(request.user):
         messages.error(
             request,
-            'Etap IV (Akceptacja SD i zwolnienie do sprzedaży) jest dostępny '
+            'Etap IV (Zwolnienie do produkcji) jest dostępny '
             'tylko dla działu SD.',
         )
         return redirect('production_detail', pk=pk)
@@ -1634,7 +1700,7 @@ def release_production(request, pk):
 
 @login_required
 def post_release_checklist(request, pk):
-    """Etap V - kontrola kartonów u klienta po Zwolnieniu. Niezależny i
+    """Etap V - Zwolnienie do sprzedaży, po Etapie IV. Niezależny i
     opcjonalny - nie blokuje ani nie jest blokowany przez żaden inny etap,
     dostępny dopiero po Zwolnieniu (status 'zwolniona'), wypełniany
     wyłącznie przez Sprzedaż (SD)."""
@@ -1642,13 +1708,13 @@ def post_release_checklist(request, pk):
     if not _can_fill_post_release(request.user):
         messages.error(
             request,
-            'Etap V (kontrola kartonów u klienta) jest dostępny tylko dla działu SD.',
+            'Etap V (Zwolnienie do sprzedaży) jest dostępny tylko dla działu SD.',
         )
         return redirect('production_detail', pk=pk)
     if prod.status != 'zwolniona':
         messages.error(
             request,
-            'Etap V jest dostępny dopiero po Zwolnieniu produkcji do sprzedaży (Etap IV).',
+            'Etap V jest dostępny dopiero po ukończeniu Etapu IV (Zwolnienie do produkcji).',
         )
         return redirect('production_detail', pk=pk)
 
@@ -1663,7 +1729,7 @@ def post_release_checklist(request, pk):
             pr.completed_at = timezone.now()
             pr.completed_by = request.user
             pr.save()
-            messages.success(request, 'Kontrola kartonów u klienta zapisana.')
+            messages.success(request, 'Zwolnienie do sprzedaży zapisane.')
             _notify_safely(_send_post_release_email, prod, pr, request.user)
             return redirect('production_detail', pk=pk)
 
@@ -2196,22 +2262,21 @@ def _send_correction_email(prod, ca):
 
 
 def _send_post_release_email(prod, pr, user):
-    """Etap V - kontrola kartonów u klienta (patrz post_release_checklist w
-    views.py). Niezależny od reszty procesu - informuje zespół o wyniku
-    kontroli, nie zmienia statusu produkcji."""
+    """Etap V - Zwolnienie do sprzedaży (patrz post_release_checklist w
+    views.py). Niezależny od reszty procesu - informuje zespół o wyniku,
+    nie zmienia statusu produkcji."""
     recipients = _production_team_recipients(prod)
     if not recipients:
         return
     status_labels = dict(ITEM_STATUS)
-    subject = f'[FirstTrack] Kontrola kartonów u klienta – {prod.product_name}'
+    final_labels = {'tak': 'Tak', 'nie': 'Nie'}
+    subject = f'[FirstTrack] Zwolnienie do sprzedaży – {prod.product_name}'
     body = '\n'.join([
-        f'Sprzedaż (SD) potwierdziła kontrolę kartonów dostarczonych do klienta dla '
-        f'produkcji „{prod.product_name}" (zlecenie SAP {prod.sap_zlecenie or "–"}).',
+        f'Sprzedaż (SD) uzupełniła Zwolnienie do sprzedaży dla produkcji '
+        f'„{prod.product_name}" (zlecenie SAP {prod.sap_zlecenie or "–"}).',
         '',
-        f'Odstawione:  {status_labels.get(pr.delivered_status, "–")}',
-        f'Sprawdzone:  {status_labels.get(pr.checked_status, "–")}',
-        f'Stan ok:     {status_labels.get(pr.condition_status, "–")}',
-        f'Komentarz:   {pr.comment or "–"}',
+        f'Czy kartony są dostarczone do śluzy?: {status_labels.get(pr.sluza_status, "–")}',
+        f'Finalna akceptacja?: {final_labels.get(pr.final_acceptance_status, "–")}',
         '',
         f'Zgłosił: {user.get_full_name() or user.username}',
         '',

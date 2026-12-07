@@ -54,7 +54,7 @@ document.querySelectorAll('.team-sig-box[data-person-field]').forEach(function(b
   const nameEl = box.querySelector('.team-sig-name');
   if (!select) return;
   function sync() {
-    const hasPerson = !!select.value;
+    const hasPerson = !!select.value && select.value !== 'na';
     box.hidden = !hasPerson;
     if (nameEl) {
       const opt = select.options[select.selectedIndex];
