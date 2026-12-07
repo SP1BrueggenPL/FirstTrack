@@ -17,6 +17,7 @@
       <div class="card-body">
         <p class="text-muted small mb-3">
           Wgraj screenshot z tabeli SAP z planowania produkcji. AI wyciągnie numer zlecenia, materiał, opis produktu i datę produkcji.
+          Możesz też po prostu wkleić zrzut ekranu ze schowka (Ctrl+V).
         </p>
         <form method="post" enctype="multipart/form-data" id="sap-form">
           {% csrf_token %}
@@ -41,8 +42,8 @@
       <div class="card-body">
         <p class="text-muted small mb-3">
           Plik .xlsx z nagłówkiem w pierwszym wierszu i kolumnami (w dowolnej kolejności):
-          <strong>Zlecenie</strong>, <strong>Materiał</strong>, <strong>Opis/Krótki tekst</strong>,
-          <strong>Data produkcji</strong>.
+          <strong>Zlecenie</strong>, <strong>Nr materiału</strong>, <strong>Krótki tekst materiału</strong>,
+          <strong>Data produkcji</strong> (albo <strong>Godz. rozp. wg harm.</strong> - standardowy eksport z SAP).
         </p>
         <form method="post" enctype="multipart/form-data">
           {% csrf_token %}
@@ -176,6 +177,26 @@ document.querySelector('input[name=screenshot]').addEventListener('change', func
     document.getElementById('preview-wrap').classList.remove('d-none');
   };
   reader.readAsDataURL(file);
+});
+
+// Ctrl+C / Ctrl+V - wklejenie zrzutu ekranu ze schowka bezpośrednio do pola
+// wgrywania pliku (bez konieczności zapisywania screenshota jako plik i
+// wybierania go ręcznie).
+document.addEventListener('paste', function(e) {
+  const items = (e.clipboardData || window.clipboardData || {}).items;
+  if (!items) return;
+  for (let i = 0; i < items.length; i++) {
+    if (items[i].type.indexOf('image') === -1) continue;
+    const file = items[i].getAsFile();
+    if (!file) continue;
+    const input = document.querySelector('input[name=screenshot]');
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    input.files = dt.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    e.preventDefault();
+    break;
+  }
 });
 
 document.getElementById('sap-form').addEventListener('submit', function() {

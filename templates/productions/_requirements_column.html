@@ -1,0 +1,19 @@
+<div class="col-lg-4">
+  <div class="card mb-3">
+    <div class="card-header"><i class="bi bi-card-checklist me-2"></i>Requirements</div>
+    <div class="card-body p-0">
+      {% if requirements %}
+      <ul class="list-group list-group-flush small">
+        {% for label, uwagi in requirements %}
+        <li class="list-group-item">
+          <div class="fw-semibold">{{ label }}</div>
+          <div class="text-muted">{{ uwagi }}</div>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="text-muted small p-3 mb-0">Brak uwag wpisanych w checkliście przed produkcją.</p>
+      {% endif %}
+    </div>
+  </div>
+</div>
