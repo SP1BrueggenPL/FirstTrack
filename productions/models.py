@@ -156,6 +156,16 @@ class FirstProduction(models.Model):
     person_te  = _person_fk('TE',  'prod_te',  'PT')
     person_sl  = _person_fk('SL',  'prod_sl',  'Sprzedaż Lubeck')
 
+    # Jawne oznaczenie "nie dotyczy" dla podpisu pakowania (Etap III) - osobne
+    # od samego person_* (pusty person_* bez tej flagi oznacza stan
+    # nierozstrzygnięty "---", a nie "nie dotyczy"), patrz
+    # _PACKAGING_TEAM_NA_FIELDS i _packaging_signatures_resolved w views.py.
+    pkg_na_sd = models.BooleanField('Pakowanie: SD nie dotyczy', default=False)
+    pkg_na_pp = models.BooleanField('Pakowanie: PP nie dotyczy', default=False)
+    pkg_na_qa = models.BooleanField('Pakowanie: QA nie dotyczy', default=False)
+    pkg_na_ql = models.BooleanField('Pakowanie: QL nie dotyczy', default=False)
+    pkg_na_ce = models.BooleanField('Pakowanie: CE nie dotyczy', default=False)
+
     # ── Akceptacja / email ────────────────────────────────
     acceptor       = _person_fk('SD', 'prod_acceptor', 'Osoba akceptująca (SD)')
     acceptor_email = models.EmailField('Email akceptującego', blank=True)
@@ -464,20 +474,23 @@ class PackagingItem(models.Model):
 
 
 # ──────────────────────────────────────────────────────────
-# Etap V – kontrola kartonów u klienta (opcjonalny, po Zwolnieniu)
+# Etap V – Zwolnienie do sprzedaży (opcjonalny, po Etapie IV)
 # ──────────────────────────────────────────────────────────
 
 class PostReleaseChecklist(models.Model):
-    """Niezależny, opcjonalny krok po Etapie IV (Zwolnienie do sprzedaży) -
-    potwierdzenie przez Sprzedaż (SD), że kartony dostarczone do klienta są
-    w porządku. Nie blokuje ani nie jest blokowany przez żaden inny etap."""
+    """Niezależny, opcjonalny krok po Etapie IV (Zwolnienie do produkcji) -
+    wypełniany przez Sprzedaż (SD). Nie blokuje ani nie jest blokowany przez
+    żaden inny etap."""
     production = models.OneToOneField(
         FirstProduction, on_delete=models.CASCADE, related_name='post_release_checklist'
     )
-    delivered_status = models.CharField('Odstawione', max_length=3, choices=ITEM_STATUS, blank=True)
-    checked_status   = models.CharField('Sprawdzone', max_length=3, choices=ITEM_STATUS, blank=True)
-    condition_status = models.CharField('Stan ok', max_length=3, choices=ITEM_STATUS, blank=True)
-    comment          = models.TextField('Komentarz', blank=True)
+    sluza_status = models.CharField(
+        'Czy kartony są dostarczone do śluzy?', max_length=3, choices=ITEM_STATUS, blank=True,
+    )
+    final_acceptance_status = models.CharField(
+        'Finalna akceptacja?', max_length=3,
+        choices=[('tak', 'Tak'), ('nie', 'Nie')], blank=True,
+    )
     completed_at     = models.DateTimeField(null=True, blank=True)
     completed_by     = models.ForeignKey(
         User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+',

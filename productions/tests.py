@@ -49,6 +49,32 @@ def _formset_status_fields(prefix, queryset):
     return {f'{prefix}-{i}-status': 'tak' for i in range(queryset.count())}
 
 
+# Zatwierdzenie pakowania (Etap III) wymaga teraz jawnego rozstrzygnięcia
+# każdej z 5 ról zespołu (SD/PP/QA/QL/CE) - przypisanej i podpisanej osoby
+# albo jawnego "Nie dotyczy" (patrz PackagingSignatureGatingTests). Testy,
+# które tylko sprawdzają resztę przepływu (nie samo bramkowanie podpisów),
+# oznaczają wszystkie role jako "nie dotyczy", żeby "complete" przeszło.
+# Dwutorowo, bo pole osoby czyta się inaczej w zależności od tego, czy jest
+# zablokowane dla zalogowanego działu (patrz _lock_team_fields_to_department):
+# - pole NIE zablokowane (własny dział albo admin) czyta wartość wprost z
+#   POST - stąd _PACKAGING_ALL_NA w danych POST;
+# - pole zablokowane (inny dział) IGNORUJE POST i bierze initial formularza,
+#   które z kolei pochodzi z produkcji (patrz ChecklistAfterPackagingForm.
+#   __init__) - stąd _mark_packaging_na() na modelu PRZED zbudowaniem
+#   formularza (czyli przed wysłaniem żądania POST).
+_PACKAGING_ALL_NA = {
+    'person_sd': 'na', 'person_pp': 'na', 'person_qa': 'na', 'person_ql': 'na', 'person_ce': 'na',
+}
+
+
+def _mark_packaging_na(prod):
+    FirstProduction.objects.filter(pk=prod.pk).update(
+        pkg_na_sd=True, pkg_na_pp=True, pkg_na_qa=True, pkg_na_ql=True, pkg_na_ce=True,
+        person_sd=None, person_pp=None, person_qa=None, person_ql=None, person_ce=None,
+    )
+    prod.refresh_from_db()
+
+
 class FirstProductionFormRequiredFieldsTests(TestCase):
     """Pola "Szczegółowe informacje"/"Numery" (poza krótkim tekstem materiału)
     są opcjonalne dla każdego działu i każdego zakresu produkcji - produkcję
@@ -168,12 +194,14 @@ class ScopeRoutingAndLinkingTests(TestCase):
         self.assertContains(resp, f'value="{next_url}"')
 
         packaging_items = self.packaging.checklist_after.packaging_items.all()
+        _mark_packaging_na(self.packaging)
         resp = self.client.post(f'/{self.packaging.pk}/etap2/pakowanie/', {
             'next': next_url,
             'packaging-TOTAL_FORMS': str(packaging_items.count()),
             'packaging-INITIAL_FORMS': str(packaging_items.count()),
             **{f'packaging-{i}-id': str(pi.pk) for i, pi in enumerate(packaging_items)},
             **{f'packaging-{i}-status': 'tak' for i, pi in enumerate(packaging_items)},
+            **_PACKAGING_ALL_NA,
             'complete': '1',
         })
         self.assertRedirects(resp, next_url)
@@ -211,11 +239,13 @@ class LinkedProductionCorrectionSyncTests(TestCase):
         self.client.get(f'/{self.packaging.pk}/etap2/pakowanie/')
         self.packaging.refresh_from_db()
         packaging_items = self.packaging.checklist_after.packaging_items.all()
+        _mark_packaging_na(self.packaging)
         self.client.post(f'/{self.packaging.pk}/etap2/pakowanie/', {
             'packaging-TOTAL_FORMS': str(packaging_items.count()),
             'packaging-INITIAL_FORMS': str(packaging_items.count()),
             **{f'packaging-{i}-id': str(pi.pk) for i, pi in enumerate(packaging_items)},
             **_formset_status_fields('packaging', packaging_items),
+            **_PACKAGING_ALL_NA,
             'complete': '1',
         })
         self.sensory.refresh_from_db()
@@ -262,11 +292,13 @@ class LinkedProductionCorrectionSyncTests(TestCase):
         })
         self.packaging.refresh_from_db()
         packaging_items = self.packaging.checklist_after.packaging_items.all()
+        _mark_packaging_na(self.packaging)
         self.client.post(f'/{self.packaging.pk}/etap2/pakowanie/', {
             'packaging-TOTAL_FORMS': str(packaging_items.count()),
             'packaging-INITIAL_FORMS': str(packaging_items.count()),
             **{f'packaging-{i}-id': str(pi.pk) for i, pi in enumerate(packaging_items)},
             **_formset_status_fields('packaging', packaging_items),
+            **_PACKAGING_ALL_NA,
             'complete': '1',
         })
         resp = self.client.get(f'/{self.sensory.pk}/')
@@ -332,11 +364,13 @@ class LinkedEtap3GatingTests(TestCase):
         self.client.get(f'/{self.packaging.pk}/etap2/pakowanie/')
         self.packaging.refresh_from_db()
         packaging_items = self.packaging.checklist_after.packaging_items.all()
+        _mark_packaging_na(self.packaging)
         self.client.post(f'/{self.packaging.pk}/etap2/pakowanie/', {
             'packaging-TOTAL_FORMS': str(packaging_items.count()),
             'packaging-INITIAL_FORMS': str(packaging_items.count()),
             **{f'packaging-{i}-id': str(pi.pk) for i, pi in enumerate(packaging_items)},
             **_formset_status_fields('packaging', packaging_items),
+            **_PACKAGING_ALL_NA,
             'complete': '1',
         })
         resp = self.client.get(f'/{self.sensory.pk}/')
@@ -636,13 +670,14 @@ class ReleaseDecisionWorkflowTests(TestCase):
             'next': '1',
         })
         packaging_items = self.prod.checklist_after.packaging_items.all()
+        _mark_packaging_na(self.prod)
         self.client.post(f'/{self.prod.pk}/etap2/pakowanie/', {
             'packaging-TOTAL_FORMS': str(packaging_items.count()),
             'packaging-INITIAL_FORMS': str(packaging_items.count()),
             **_formset_status_fields('packaging', packaging_items),
             **{f'packaging-{i}-id': str(pi.pk) for i, pi in enumerate(packaging_items)},
-            'person_sd': str(self.sd.pk),
             'umk_count': '42',
+            **_PACKAGING_ALL_NA,
             'complete': '1',
         })
         self.prod.refresh_from_db()
@@ -1432,6 +1467,128 @@ class PackagingApprovalOnlyPpCeDsTests(TestCase):
         self.assertNotEqual(self.prod.status, 'etap2')
 
 
+class PackagingSignatureGatingTests(TestCase):
+    """Przed zatwierdzeniem pakowania każda z 5 ról zespołu (SD/PP/QA/QL/CE)
+    musi być jawnie rozstrzygnięta - przypisana osoba, która złożyła podpis,
+    albo jawne "Nie dotyczy" - domyślny stan "---" (nierozstrzygnięty) nie
+    przepuszcza zatwierdzenia (items #12-14)."""
+
+    ROLES = ('sd', 'pp', 'qa', 'ql', 'ce')
+
+    def setUp(self):
+        self.admin = User.objects.create_user(username='pkgsiggate', password='x', is_staff=True)
+        self.prod = FirstProduction.objects.create(
+            sap_zlecenie='1', product_name='X', scope='packaging', fert_number='F1', recipe='R1')
+        self.client.force_login(self.admin)
+        self.people = {role: _make_user(f'pkgsig{role}', role.upper()) for role in self.ROLES}
+
+    def _packaging_items(self):
+        self.client.get(f'/{self.prod.pk}/etap2/pakowanie/')
+        self.prod.refresh_from_db()
+        return self.prod.checklist_after.packaging_items.all()
+
+    def _post(self, extra):
+        items = self._packaging_items()
+        return self.client.post(f'/{self.prod.pk}/etap2/pakowanie/', {
+            'packaging-TOTAL_FORMS': str(items.count()),
+            'packaging-INITIAL_FORMS': str(items.count()),
+            **{f'packaging-{i}-id': str(pi.pk) for i, pi in enumerate(items)},
+            **_formset_status_fields('packaging', items),
+            'complete': '1',
+            **extra,
+        })
+
+    def _assigned_and_signed(self, *roles):
+        extra = {}
+        for role in roles:
+            extra[f'person_{role}'] = str(self.people[role].pk)
+            extra[f'sig_{role}'] = 'data:image/png;base64,abc'
+        return extra
+
+    def _na(self, *roles):
+        return {f'person_{role}': 'na' for role in roles}
+
+    def test_blocks_when_one_role_left_undecided(self):
+        # QA pozostaje "---" (nierozstrzygnięte) - blokuje zatwierdzenie,
+        # mimo że reszta jest rozstrzygnięta.
+        extra = {
+            **self._assigned_and_signed('sd', 'pp', 'ce'),
+            **self._na('ql'),
+        }
+        resp = self._post(extra)
+        self.assertEqual(resp.status_code, 302)
+        self.prod.refresh_from_db()
+        self.assertNotEqual(self.prod.status, 'etap2')
+        self.assertIsNone(self.prod.checklist_after.completed_at)
+
+    def test_blocks_when_assigned_person_has_not_signed(self):
+        extra = {
+            'person_sd': str(self.people['sd'].pk), 'sig_sd': 'data:image/png;base64,abc',
+            'person_pp': str(self.people['pp'].pk),  # brak sig_pp
+            **self._na('qa', 'ql', 'ce'),
+        }
+        resp = self._post(extra)
+        self.assertEqual(resp.status_code, 302)
+        self.prod.refresh_from_db()
+        self.assertNotEqual(self.prod.status, 'etap2')
+
+    def test_all_explicit_na_allows_complete(self):
+        resp = self._post(self._na(*self.ROLES))
+        self.assertEqual(resp.status_code, 302)
+        self.prod.refresh_from_db()
+        self.assertEqual(self.prod.status, 'etap2')
+        self.assertIsNotNone(self.prod.checklist_after.completed_at)
+        for role in self.ROLES:
+            self.assertTrue(getattr(self.prod, f'pkg_na_{role}'))
+            self.assertIsNone(getattr(self.prod, f'person_{role}'))
+
+    def test_mix_of_assigned_signed_and_na_allows_complete(self):
+        extra = {
+            **self._assigned_and_signed('sd', 'pp', 'qa', 'ql'),
+            **self._na('ce'),
+        }
+        resp = self._post(extra)
+        self.assertEqual(resp.status_code, 302)
+        self.prod.refresh_from_db()
+        self.assertEqual(self.prod.status, 'etap2')
+
+    def test_assigning_person_after_na_clears_na_flag(self):
+        # Zapis roboczy (bez "complete") z SD jako "nie dotyczy".
+        items = self._packaging_items()
+        self.client.post(f'/{self.prod.pk}/etap2/pakowanie/', {
+            'packaging-TOTAL_FORMS': str(items.count()),
+            'packaging-INITIAL_FORMS': str(items.count()),
+            **{f'packaging-{i}-id': str(pi.pk) for i, pi in enumerate(items)},
+            **self._na(*self.ROLES),
+            'save': '1',
+        })
+        self.prod.refresh_from_db()
+        self.assertTrue(self.prod.pkg_na_sd)
+        # Kolejny zapis roboczy z nowo przypisaną osobą dla SD - jawne "nie
+        # dotyczy" powinno ustąpić realnemu przypisaniu.
+        self.client.post(f'/{self.prod.pk}/etap2/pakowanie/', {
+            'packaging-TOTAL_FORMS': str(items.count()),
+            'packaging-INITIAL_FORMS': str(items.count()),
+            **{f'packaging-{i}-id': str(pi.pk) for i, pi in enumerate(items)},
+            'person_sd': str(self.people['sd'].pk),
+            **self._na('pp', 'qa', 'ql', 'ce'),
+            'save': '1',
+        })
+        self.prod.refresh_from_db()
+        self.assertFalse(self.prod.pkg_na_sd)
+        self.assertEqual(self.prod.person_sd_id, self.people['sd'].pk)
+
+    def test_undecided_role_shown_as_dash_in_status_list(self):
+        resp = self.client.get(f'/{self.prod.pk}/etap2/pakowanie/')
+        self.assertContains(resp, 'QL –')
+        self.assertContains(resp, '---')
+
+    def test_na_role_shown_in_status_list(self):
+        self._post(self._na(*self.ROLES))
+        resp = self.client.get(f'/{self.prod.pk}/etap2/pakowanie/')
+        self.assertContains(resp, 'Nie dotyczy')
+
+
 class PackagingChecklistCompletenessAndLockTests(TestCase):
     """Zatwierdzenie pakowania wymaga wypełnienia statusu każdej pozycji
     (item #4) i blokuje dalszą edycję po zatwierdzeniu (item #7)."""
@@ -1458,11 +1615,13 @@ class PackagingChecklistCompletenessAndLockTests(TestCase):
 
     def test_completed_packaging_is_locked(self):
         packaging_items = self.prod.checklist_after.packaging_items.all()
+        _mark_packaging_na(self.prod)
         self.client.post(f'/{self.prod.pk}/etap2/pakowanie/', {
             'packaging-TOTAL_FORMS': str(packaging_items.count()),
             'packaging-INITIAL_FORMS': str(packaging_items.count()),
             **{f'packaging-{i}-id': str(pi.pk) for i, pi in enumerate(packaging_items)},
             **_formset_status_fields('packaging', packaging_items),
+            **_PACKAGING_ALL_NA,
             'complete': '1',
         })
         resp = self.client.get(f'/{self.prod.pk}/etap2/pakowanie/')
@@ -1725,7 +1884,7 @@ class StageRelabelTests(TestCase):
         self.assertContains(resp, 'Etap I - Dane SAP')
         self.assertContains(resp, 'Etap II – Checklista przed produkcją')
         self.assertContains(resp, 'Etap III – Checklista po produkcji')
-        self.assertContains(resp, 'Etap IV – Zwolnienie do sprzedaży')
+        self.assertContains(resp, 'Etap IV – Zwolnienie do produkcji')
 
     def test_checklist_before_is_now_etap_ii(self):
         resp = self.client.get(f'/{self.prod.pk}/etap1/')
@@ -1906,11 +2065,13 @@ class SensoryLockAfterFirstCompletionTests(TestCase):
         # przejdź przez pakowanie do etapu IV
         self.prod.refresh_from_db()
         packaging_items = self.prod.checklist_after.packaging_items.all()
+        _mark_packaging_na(self.prod)
         self.client.post(f'/{self.prod.pk}/etap2/pakowanie/', {
             'packaging-TOTAL_FORMS': str(packaging_items.count()),
             'packaging-INITIAL_FORMS': str(packaging_items.count()),
             **{f'packaging-{i}-id': str(pi.pk) for i, pi in enumerate(packaging_items)},
             **_formset_status_fields('packaging', packaging_items),
+            **_PACKAGING_ALL_NA,
             'complete': '1',
         })
         self.client.post(f'/{self.prod.pk}/etap3/', {
@@ -2097,12 +2258,13 @@ class ReleaseProductionRestrictedToSdCeTests(TestCase):
             'next': '1',
         })
         packaging_items = self.prod.checklist_after.packaging_items.all()
+        _mark_packaging_na(self.prod)
         self.client.post(f'/{self.prod.pk}/etap2/pakowanie/', {
             'packaging-TOTAL_FORMS': str(packaging_items.count()),
             'packaging-INITIAL_FORMS': str(packaging_items.count()),
             **{f'packaging-{i}-id': str(pi.pk) for i, pi in enumerate(packaging_items)},
             **_formset_status_fields('packaging', packaging_items),
-            'person_sd': str(self.sd.pk),
+            **_PACKAGING_ALL_NA,
             'complete': '1',
         })
 
@@ -2414,11 +2576,16 @@ class TeamPickerNieDotyczyOptionTests(TestCase):
         for name in ('person_sd', 'person_qa', 'person_rd', 'person_te', 'person_ce', 'person_sl'):
             self.assertEqual(form.fields[name].empty_label, 'Nie dotyczy')
 
-    def test_packaging_person_fields_use_nie_dotyczy_placeholder(self):
+    def test_packaging_person_fields_use_tri_state_na_choice(self):
+        # Pakowanie jest tri-state (patrz PackagingSignatureGatingTests) -
+        # pusty wybór to "---" (nierozstrzygnięte), a "Nie dotyczy" jest
+        # osobną, jawną opcją wyboru (wartość 'na').
         from .forms import ChecklistAfterPackagingForm
         form = ChecklistAfterPackagingForm()
         for name in ('person_sd', 'person_pp', 'person_qa', 'person_ql', 'person_ce'):
-            self.assertEqual(form.fields[name].empty_label, 'Nie dotyczy')
+            self.assertEqual(form.fields[name].empty_label, '---')
+            choice_values = dict(form.fields[name].choices)
+            self.assertEqual(choice_values.get('na'), 'Nie dotyczy')
 
 
 class ScopeFieldDeptLockTests(TestCase):
@@ -2925,11 +3092,13 @@ class StageAcceptorOnlyTests(TestCase):
                 self.client.get(f'/{prod.pk}/etap2/pakowanie/')
                 prod.refresh_from_db()
                 packaging_items = prod.checklist_after.packaging_items.all()
+                _mark_packaging_na(prod)
                 resp = self.client.post(f'/{prod.pk}/etap2/pakowanie/', {
                     'packaging-TOTAL_FORMS': str(packaging_items.count()),
                     'packaging-INITIAL_FORMS': str(packaging_items.count()),
                     **{f'packaging-{i}-id': str(pi.pk) for i, pi in enumerate(packaging_items)},
                     **_formset_status_fields('packaging', packaging_items),
+                    **_PACKAGING_ALL_NA,
                     'complete': '1',
                 })
                 self.assertEqual(resp.status_code, 302, resp.context['form'].errors if resp.status_code == 200 else None)
@@ -2943,11 +3112,13 @@ class StageAcceptorOnlyTests(TestCase):
         self.client.get(f'/{self.prod.pk}/etap2/pakowanie/')
         self.prod.refresh_from_db()
         packaging_items = self.prod.checklist_after.packaging_items.all()
+        _mark_packaging_na(self.prod)
         resp = self.client.post(f'/{self.prod.pk}/etap2/pakowanie/', {
             'packaging-TOTAL_FORMS': str(packaging_items.count()),
             'packaging-INITIAL_FORMS': str(packaging_items.count()),
             **{f'packaging-{i}-id': str(pi.pk) for i, pi in enumerate(packaging_items)},
             **_formset_status_fields('packaging', packaging_items),
+            **_PACKAGING_ALL_NA,
             'complete': '1',
         })
         self.assertEqual(resp.status_code, 302, resp.context['form'].errors if resp.status_code == 200 else None)
@@ -3172,8 +3343,8 @@ class ImportSapEditablePreviewTests(TestCase):
 
 
 class PostReleaseChecklistTests(TestCase):
-    """Etap V - kontrola kartonów u klienta: opcjonalny, niezależny krok po
-    Zwolnieniu, dostępny tylko dla SD, wysyła mail po zapisaniu (item #8)."""
+    """Etap V - Zwolnienie do sprzedaży: opcjonalny, niezależny krok po
+    Etapie IV, dostępny tylko dla SD, wysyła mail po zapisaniu (item #8)."""
 
     def setUp(self):
         self.sd = _make_user('postrelsd', 'SD')
@@ -3195,16 +3366,15 @@ class PostReleaseChecklistTests(TestCase):
     def test_sd_can_submit_and_email_is_sent(self):
         self.client.force_login(self.sd)
         resp = self.client.post(f'/{self.prod.pk}/etap4/', {
-            'delivered_status': 'tak', 'checked_status': 'tak',
-            'condition_status': 'tak', 'comment': 'Wszystko ok',
+            'sluza_status': 'tak', 'final_acceptance_status': 'tak',
         })
         self.assertEqual(resp.status_code, 302)
         pr = self.prod.post_release_checklist
         self.assertIsNotNone(pr.completed_at)
         self.assertEqual(pr.completed_by, self.sd)
-        sent = [m for m in mail.outbox if 'Kontrola kartonów' in m.subject]
+        sent = [m for m in mail.outbox if 'Zwolnienie do sprzedaży' in m.subject]
         self.assertEqual(len(sent), 1)
-        self.assertIn('Wszystko ok', sent[0].body)
+        self.assertIn('Tak', sent[0].body)
 
     def test_independent_of_other_stages(self):
         # Opcjonalny i niezależny - dostępny samodzielnie, gdy tylko
@@ -3212,6 +3382,13 @@ class PostReleaseChecklistTests(TestCase):
         self.client.force_login(self.sd)
         resp = self.client.get(f'/{self.prod.pk}/etap4/')
         self.assertEqual(resp.status_code, 200)
+
+    def test_page_shows_new_stage_name_and_questions(self):
+        self.client.force_login(self.sd)
+        resp = self.client.get(f'/{self.prod.pk}/etap4/')
+        self.assertContains(resp, 'Etap V – Zwolnienie do sprzedaży')
+        self.assertContains(resp, 'Czy kartony są dostarczone do śluzy?')
+        self.assertContains(resp, 'Finalna akceptacja?')
 
 
 class ZmianyRequiredTests(TestCase):

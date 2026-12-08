@@ -190,22 +190,31 @@
     <div class="card-body">
       {{ form.sig_rd }}{{ form.sig_sc }}{{ form.sig_ql }}{{ form.sig_qa }}
       {{ form.sig_sd }}{{ form.sig_pp }}{{ form.sig_ce }}{{ form.sig_te }}
-      {% if sig_status %}
-      <!-- Status - kto już się podpisał (bez pokazywania cudzych podpisów) -->
+      <!-- Status wszystkich 5 ról zespołu pakowania (SD/PP/QA/QL/CE) - w tym
+           ról bez przypisanej osoby ("---") i jawnie oznaczonych jako "nie
+           dotyczy", żeby było widać, co jeszcze blokuje zatwierdzenie. -->
       <ul class="list-unstyled small mb-3" id="sig-status-list">
-        {% for role, person, signed in sig_status %}
+        {% for role, person, state in packaging_sig_status %}
         <li class="mb-1">
           {% if person.pk == request.user.pk %}<strong>{% endif %}
-          {{ role }} – {{ person.get_full_name }}
+          {{ role }} –
+          {% if state == 'na' %}<span class="text-muted">Nie dotyczy</span>
+          {% elif state == 'unassigned' %}<span class="text-muted">---</span>
+          {% else %}{{ person.get_full_name }}{% endif %}
           {% if person.pk == request.user.pk %}</strong>{% endif %}
-          {% if signed %}
+          {% if state == 'signed' %}
             <span class="badge bg-success ms-1"><i class="bi bi-check2"></i> Podpisano</span>
-          {% else %}
+          {% elif state == 'unsigned' %}
             <span class="badge bg-secondary ms-1">Brak podpisu</span>
           {% endif %}
         </li>
         {% endfor %}
       </ul>
+      {% if not packaging_signatures_resolved %}
+      <p class="text-muted small mb-3">
+        <i class="bi bi-info-circle me-1"></i>Każda rola musi mieć wybraną osobę (i jej podpis) albo być jawnie
+        oznaczona jako „Nie dotyczy" w polu wyboru w sekcji Zespół - w przeciwnym razie Etapu III nie da się zatwierdzić.
+      </p>
       {% endif %}
 
       {% if request.user.is_staff %}
@@ -257,12 +266,16 @@
     <button type="submit" name="save" class="btn btn-outline-primary">
       <i class="bi bi-floppy me-1"></i>Zapisz roboczo
     </button>
-    {% if can_accept_stage %}
+    {% if can_accept_stage and packaging_signatures_resolved %}
     <button type="submit" name="complete" class="btn btn-success">
       <i class="bi bi-check2-circle me-1"></i>Zatwierdź Etap III
     </button>
-    {% else %}
+    {% elif not can_accept_stage %}
     <span class="btn btn-success disabled" title="Dostępne tylko dla osoby akceptującej tę produkcję albo dla działów PP, CE i SD">
+      <i class="bi bi-lock me-1"></i>Zatwierdź Etap III
+    </span>
+    {% else %}
+    <span class="btn btn-success disabled" title="Każda rola zespołu (SD, PP, QA, QL, CE) musi mieć podpis albo być jawnie oznaczona jako „Nie dotyczy"">
       <i class="bi bi-lock me-1"></i>Zatwierdź Etap III
     </span>
     {% endif %}

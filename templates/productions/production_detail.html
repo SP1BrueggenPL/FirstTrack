@@ -308,7 +308,7 @@
     <!-- Etap IV -->
     <div class="card" style="flex:1">
       <div class="card-header d-flex justify-content-between align-items-center">
-        <span><i class="bi bi-patch-check me-2"></i>Etap IV – Zwolnienie do sprzedaży</span>
+        <span><i class="bi bi-patch-check me-2"></i>Etap IV – Zwolnienie do produkcji</span>
         {% if gallery_photos %}
         <a href="#galeria-zdjec" class="btn btn-outline-light btn-sm">
           <i class="bi bi-images me-1"></i>Zdjęcia ({{ gallery_photos|length }})
@@ -364,25 +364,25 @@
     {% if production.status == 'zwolniona' %}
     <!-- Etap V (opcjonalny, niezależny) -->
     <div class="card" style="flex:1">
-      <div class="card-header"><i class="bi bi-truck me-2"></i>Etap V – Kontrola kartonów u klienta</div>
+      <div class="card-header"><i class="bi bi-truck me-2"></i>Etap V – Zwolnienie do sprzedaży</div>
       <div class="card-body d-flex flex-column justify-content-between">
         <div>
           <p class="text-muted small mb-2">Opcjonalny, niezależny krok - potwierdzenie przez Sprzedaż (SD), że
-            kartony dostarczone do klienta są odstawione, sprawdzone i w dobrym stanie.</p>
+            kartony są dostarczone do śluzy i finalnej akceptacji produkcji.</p>
           {% if post_release_checklist and post_release_checklist.completed_at %}
           <div class="alert alert-success py-2 small mb-2">
-            <i class="bi bi-check-circle-fill me-2"></i>Kontrola zapisana
+            <i class="bi bi-check-circle-fill me-2"></i>Zapisano
             {{ post_release_checklist.completed_at|date:"d.m.Y H:i" }}.
           </div>
           {% endif %}
           {% if can_fill_post_release %}
           <a href="{% url 'post_release_checklist' production.pk %}" class="btn btn-outline-primary btn-sm">
             <i class="bi bi-clipboard-check me-1"></i>
-            {% if post_release_checklist and post_release_checklist.completed_at %}Edytuj kontrolę{% else %}Uzupełnij kontrolę{% endif %}
+            {% if post_release_checklist and post_release_checklist.completed_at %}Edytuj{% else %}Uzupełnij{% endif %}
           </a>
           {% else %}
           <span class="btn btn-outline-primary btn-sm disabled" title="Dostępne tylko dla działu SD">
-            <i class="bi bi-lock me-1"></i>Uzupełnij kontrolę
+            <i class="bi bi-lock me-1"></i>Uzupełnij
           </span>
           {% endif %}
         </div>
