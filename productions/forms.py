@@ -187,6 +187,24 @@ def _person_field(dept_code, label, empty_label='Nie dotyczy'):
     return f
 
 
+class _PersonOrNAIterator(forms.models.ModelChoiceIterator):
+    """Jak ModelChoiceIterator, ale z dodatkową, jawną opcją "Nie dotyczy"
+    zaraz po pustym wyborze ("---" - nierozstrzygnięte). Musi zostać leniwym
+    generatorem (bez list(...)) - inaczej ModelChoiceField.__init__ wymusza
+    zapytanie do bazy i wywołanie prepare_value() na każdym użytkowniku z
+    kolejki ZANIM self.to_field_name zdąży się ustawić (ustawiane dopiero PO
+    self.queryset w ModelChoiceField.__init__), co wywala
+    AttributeError('to_field_name') na produkcji, gdzie w danym dziale
+    istnieją już realni użytkownicy (różnica względem pustej bazy testowej,
+    gdzie błąd się nie ujawniał)."""
+
+    def __iter__(self):
+        for choice in super().__iter__():
+            yield choice
+            if choice[0] == '':
+                yield ('na', 'Nie dotyczy')
+
+
 class _PersonOrNAField(forms.ModelChoiceField):
     """Jak _person_field, ale z dodatkową, jawną opcją "Nie dotyczy" (wartość
     specjalna 'na') odróżnioną od pustego wyboru ("---" - nierozstrzygnięte).
@@ -196,6 +214,8 @@ class _PersonOrNAField(forms.ModelChoiceField):
     _packaging_signatures_resolved i _apply_packaging_team_selection w
     views.py)."""
 
+    iterator = _PersonOrNAIterator
+
     def __init__(self, *args, **kwargs):
         kwargs.setdefault('empty_label', '---')
         super().__init__(*args, **kwargs)
@@ -204,12 +224,6 @@ class _PersonOrNAField(forms.ModelChoiceField):
         if value == 'na':
             return 'na'
         return super().to_python(value)
-
-    def _get_choices(self):
-        base = list(forms.ModelChoiceField._get_choices(self))
-        return [base[0], ('na', 'Nie dotyczy'), *base[1:]] if base else base
-
-    choices = property(_get_choices, forms.ChoiceField.choices.fset)
 
 
 def _person_or_na_field(dept_code, label):

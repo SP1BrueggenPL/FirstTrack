@@ -1052,21 +1052,20 @@ class UserFormAndBulkImportTests(TestCase):
         self.assertFalse(ola.has_usable_password())
 
 
-class AdminUserPasswordLinkRemovedTests(TestCase):
-    """Logowanie jest wyłącznie po numerze chip - w panelu /admin/ nie
-    powinno być już pola/ikony do (rozjeżdżającej się z chipem) zmiany
-    hasła Django."""
+class AdminUserPasswordLinkTests(TestCase):
+    """Logowanie jest login+hasło - w panelu /admin/ pole/ikona do zmiany
+    hasła Django ma być widoczna jak w standardowym UserAdmin (to już jest
+    prawdziwe hasło logowania, nie rozjeżdża się już z niczym)."""
 
     def setUp(self):
         self.superuser = User.objects.create_superuser('root', 'root@example.com', 'x')
         self.client.force_login(self.superuser)
 
-    def test_change_form_has_no_password_field_or_link(self):
+    def test_change_form_has_password_field_and_link(self):
         target = _make_user('someone', 'QA')
         resp = self.client.get(f'/admin/auth/user/{target.pk}/change/')
         self.assertEqual(resp.status_code, 200)
-        self.assertNotContains(resp, 'id_password')
-        self.assertNotContains(resp, 'password/')
+        self.assertContains(resp, 'id_password')
 
 
 class UserDeleteTests(TestCase):
@@ -1100,10 +1099,13 @@ class UserDeleteTests(TestCase):
         self.assertRedirects(resp, '/uzytkownicy/', target_status_code=302)
         self.assertTrue(User.objects.filter(pk=self.admin.pk).exists())
 
-    def test_user_list_has_no_login_column(self):
+    def test_user_list_has_login_column(self):
+        # Login jest teraz potrzebny do logowania (login+hasło), więc ma być
+        # widoczny w panelu użytkowników.
         self.client.force_login(self.admin)
         resp = self.client.get('/uzytkownicy/')
-        self.assertNotContains(resp, '<th>Login</th>')
+        self.assertContains(resp, '<th>Login</th>')
+        self.assertContains(resp, self.admin.username)
 
     def test_non_admin_cannot_reach_user_panel_views(self):
         # "Osoby"/Użytkownicy jest dostępne tylko dla roli Admin (is_staff) -
@@ -1131,106 +1133,117 @@ class UserDeleteTests(TestCase):
         self.assertContains(resp, 'Użytkownicy')
 
 
-class ChipLoginAuthCodeTests(TestCase):
-    """Logowanie chip + kod autoryzujący ustawiany przez użytkownika przy
-    pierwszym logowaniu (i ponownie po zresetowaniu przez admina)."""
+class UsernamePasswordLoginTests(TestCase):
+    """Logowanie login + hasło, ustawiane przez użytkownika przy pierwszym
+    logowaniu (i ponownie po zresetowaniu przez admina) - taki sam
+    dwuetapowy wzorzec jak dawny chip+kod, tylko z prawdziwym hasłem
+    Django zamiast drugiego czynnika."""
 
     def setUp(self):
         cache.clear()
-        self.user = _make_user('chipuser', 'QA')
-        self.user.profile.chip_number = '12345'
-        self.user.profile.save()
+        self.user = _make_user('loginuser', 'QA')
+        self.user.set_unusable_password()
+        self.user.save()
 
-    def _submit_chip(self, chip_number='12345'):
-        return self.client.post('/login/', {'chip_number': chip_number}, follow=True)
+    def _submit_username(self, username='loginuser'):
+        return self.client.post('/login/', {'username': username}, follow=True)
 
-    def test_first_login_prompts_to_set_code(self):
-        resp = self._submit_chip()
-        self.assertContains(resp, 'Nowy kod autoryzujący')
+    def test_first_login_prompts_to_set_password(self):
+        resp = self._submit_username()
+        self.assertContains(resp, 'Nowe hasło')
         self.assertFalse(resp.wsgi_request.user.is_authenticated)
 
-    def test_wrong_chip_number_does_not_start_pending_flow(self):
-        resp = self._submit_chip(chip_number='99999')
-        self.assertContains(resp, 'Nieprawidłowy numer chip')
+    def test_wrong_username_does_not_start_pending_flow(self):
+        resp = self._submit_username(username='nieistniejacy')
+        self.assertContains(resp, 'Nieprawidłowy login')
         self.assertFalse(resp.wsgi_request.user.is_authenticated)
 
-    def test_set_code_mismatch_does_not_log_in(self):
-        self._submit_chip()
+    def test_set_password_mismatch_does_not_log_in(self):
+        self._submit_username()
         resp = self.client.post('/login/', {
-            'new_code': 'ABC123', 'new_code_confirm': 'XYZ999',
+            'new_password': 'Supertajne123', 'new_password_confirm': 'Inne999haslo',
         }, follow=True)
-        self.assertContains(resp, 'nie mają')
+        self.assertContains(resp, 'nie są identyczne')
         self.assertFalse(resp.wsgi_request.user.is_authenticated)
-        self.user.profile.refresh_from_db()
-        self.assertFalse(self.user.profile.has_auth_code)
+        self.user.refresh_from_db()
+        self.assertFalse(self.user.has_usable_password())
 
-    def test_set_code_success_logs_in_and_hashes_code(self):
-        self._submit_chip()
+    def test_set_password_too_weak_does_not_log_in(self):
+        self._submit_username()
         resp = self.client.post('/login/', {
-            'new_code': 'ab12cd', 'new_code_confirm': 'ab12cd',
+            'new_password': '1234', 'new_password_confirm': '1234',
+        }, follow=True)
+        self.assertFalse(resp.wsgi_request.user.is_authenticated)
+        self.user.refresh_from_db()
+        self.assertFalse(self.user.has_usable_password())
+
+    def test_set_password_success_logs_in_and_hashes_password(self):
+        self._submit_username()
+        resp = self.client.post('/login/', {
+            'new_password': 'Supertajne123', 'new_password_confirm': 'Supertajne123',
         }, follow=True)
         self.assertTrue(resp.wsgi_request.user.is_authenticated)
         self.assertEqual(resp.wsgi_request.user.pk, self.user.pk)
-        self.user.profile.refresh_from_db()
-        self.assertTrue(self.user.profile.has_auth_code)
-        self.assertNotIn('AB12CD', self.user.profile.auth_code_hash)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.has_usable_password())
+        self.assertNotIn('Supertajne123', self.user.password)
 
-    def _set_initial_code(self, code='ab12cd'):
-        self._submit_chip()
-        self.client.post('/login/', {'new_code': code, 'new_code_confirm': code})
+    def _set_initial_password(self, password='Supertajne123'):
+        self._submit_username()
+        self.client.post('/login/', {'new_password': password, 'new_password_confirm': password})
         self.client.logout()
         cache.clear()
 
-    def test_second_login_asks_for_existing_code(self):
-        self._set_initial_code()
-        resp = self._submit_chip()
-        self.assertContains(resp, 'Kod autoryzujący')
-        self.assertNotContains(resp, 'Nowy kod autoryzujący')
+    def test_second_login_asks_for_existing_password(self):
+        self._set_initial_password()
+        resp = self._submit_username()
+        self.assertContains(resp, 'Hasło')
+        self.assertNotContains(resp, 'Nowe hasło')
         self.assertFalse(resp.wsgi_request.user.is_authenticated)
 
-    def test_verify_correct_code_logs_in(self):
-        self._set_initial_code(code='ab12cd')
-        self._submit_chip()
-        resp = self.client.post('/login/', {'auth_code': 'AB12CD'}, follow=True)
+    def test_verify_correct_password_logs_in(self):
+        self._set_initial_password(password='Supertajne123')
+        self._submit_username()
+        resp = self.client.post('/login/', {'password': 'Supertajne123'}, follow=True)
         self.assertTrue(resp.wsgi_request.user.is_authenticated)
 
-    def test_verify_wrong_code_fails_and_locks_out_after_repeated_attempts(self):
-        self._set_initial_code(code='ab12cd')
-        self._submit_chip()
+    def test_verify_wrong_password_fails_and_locks_out_after_repeated_attempts(self):
+        self._set_initial_password(password='Supertajne123')
+        self._submit_username()
         for _ in range(5):
-            resp = self.client.post('/login/', {'auth_code': 'wrongg'}, follow=True)
+            resp = self.client.post('/login/', {'password': 'zlehaslo'}, follow=True)
         self.assertFalse(resp.wsgi_request.user.is_authenticated)
         self.assertContains(resp, 'Zbyt wiele nieudanych prób')
 
-    def test_cancel_returns_to_chip_stage(self):
-        self._submit_chip()
+    def test_cancel_returns_to_username_stage(self):
+        self._submit_username()
         resp = self.client.get('/login/?cancel=1', follow=True)
-        self.assertContains(resp, 'Numer chip')
-        self.assertNotContains(resp, 'Nowy kod autoryzujący')
+        self.assertContains(resp, 'Login')
+        self.assertNotContains(resp, 'Nowe hasło')
 
-    def test_admin_reset_forces_code_setup_again(self):
-        self._set_initial_code()
-        admin = _make_user('chipadmin', 'SD')
+    def test_admin_reset_forces_password_setup_again(self):
+        self._set_initial_password()
+        admin = _make_user('loginadmin', 'SD')
         admin.is_staff = True
         admin.save()
         self.client.force_login(admin)
-        resp = self.client.post(f'/uzytkownicy/{self.user.pk}/reset-kod/', follow=True)
-        self.assertContains(resp, 'zresetowany')
-        self.user.profile.refresh_from_db()
-        self.assertFalse(self.user.profile.has_auth_code)
+        resp = self.client.post(f'/uzytkownicy/{self.user.pk}/reset-haslo/', follow=True)
+        self.assertContains(resp, 'zresetowane')
+        self.user.refresh_from_db()
+        self.assertFalse(self.user.has_usable_password())
 
         self.client.logout()
         cache.clear()
-        resp = self._submit_chip()
-        self.assertContains(resp, 'Nowy kod autoryzujący')
+        resp = self._submit_username()
+        self.assertContains(resp, 'Nowe hasło')
 
-    def test_non_staff_cannot_reset_auth_code(self):
-        self._set_initial_code()
-        other = _make_user('chipother', 'QA')
+    def test_non_staff_cannot_reset_password(self):
+        self._set_initial_password()
+        other = _make_user('loginother', 'QA')
         self.client.force_login(other)
-        self.client.post(f'/uzytkownicy/{self.user.pk}/reset-kod/')
-        self.user.profile.refresh_from_db()
-        self.assertTrue(self.user.profile.has_auth_code)
+        self.client.post(f'/uzytkownicy/{self.user.pk}/reset-haslo/')
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.has_usable_password())
 
 
 class ProductionEditLinkingTests(TestCase):

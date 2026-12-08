@@ -15,13 +15,6 @@
     .login-header small { opacity: .75; font-size: .8rem; }
     .btn-login { background: var(--br-burg); border-color: var(--br-burg); color: #fff; }
     .btn-login:hover { background: #4e1525; border-color: #4e1525; color: #fff; }
-    .chip-input {
-      font-size: 2rem; letter-spacing: .6rem; text-align: center; font-weight: 700;
-    }
-    .code-input {
-      font-size: 1.5rem; letter-spacing: .4rem; text-align: center; font-weight: 700;
-      text-transform: uppercase;
-    }
   </style>
 </head>
 <body>
@@ -37,55 +30,56 @@
         <div class="alert alert-danger py-2 small mb-3">
           <i class="bi bi-lock me-1"></i>Zbyt wiele nieudanych prób. Spróbuj ponownie za kilka minut.
         </div>
-        {% elif error == 'code_mismatch' %}
+        {% elif error == 'password_invalid' %}
         <div class="alert alert-danger py-2 small mb-3">
           <i class="bi bi-exclamation-triangle me-1"></i>
-          Kody nie są identyczne albo nie mają {{ auth_code_length }} znaków.
+          <ul class="mb-0 ps-3">
+            {% for msg in password_errors %}<li>{{ msg }}</li>{% endfor %}
+          </ul>
         </div>
-        {% elif error and stage == 'verify_code' %}
+        {% elif error and stage == 'verify_password' %}
         <div class="alert alert-danger py-2 small mb-3">
-          <i class="bi bi-exclamation-triangle me-1"></i>Nieprawidłowy kod autoryzujący.
+          <i class="bi bi-exclamation-triangle me-1"></i>Nieprawidłowe hasło.
         </div>
         {% elif error %}
         <div class="alert alert-danger py-2 small mb-3">
-          <i class="bi bi-exclamation-triangle me-1"></i>Nieprawidłowy numer chip.
+          <i class="bi bi-exclamation-triangle me-1"></i>Nieprawidłowy login.
         </div>
         {% endif %}
 
-        {% if stage == 'set_code' %}
+        {% if stage == 'set_password' %}
         <p class="small text-muted">
-          Pierwsze logowanie (albo kod został zresetowany) - ustaw
-          {{ auth_code_length }}-znakowy kod autoryzujący. Będziesz go podawać
-          przy każdym logowaniu, razem z numerem chip.
+          Pierwsze logowanie (albo hasło zostało zresetowane) - ustaw nowe hasło.
+          Będziesz je podawać przy każdym logowaniu, razem z loginem.
         </p>
         <form method="post">
           {% csrf_token %}
           <div class="mb-3">
-            <label class="form-label fw-semibold text-center d-block">Nowy kod autoryzujący</label>
-            <input type="password" maxlength="{{ auth_code_length }}" name="new_code" autofocus
-                   autocomplete="off" class="form-control code-input" {% if locked_out %}disabled{% endif %}>
+            <label class="form-label fw-semibold">Nowe hasło</label>
+            <input type="password" name="new_password" autofocus
+                   autocomplete="new-password" class="form-control" {% if locked_out %}disabled{% endif %}>
           </div>
           <div class="mb-4">
-            <label class="form-label fw-semibold text-center d-block">Powtórz kod</label>
-            <input type="password" maxlength="{{ auth_code_length }}" name="new_code_confirm"
-                   autocomplete="off" class="form-control code-input" {% if locked_out %}disabled{% endif %}>
+            <label class="form-label fw-semibold">Powtórz hasło</label>
+            <input type="password" name="new_password_confirm"
+                   autocomplete="new-password" class="form-control" {% if locked_out %}disabled{% endif %}>
           </div>
           <input type="hidden" name="next" value="{{ next }}">
           <button type="submit" class="btn btn-login w-100" {% if locked_out %}disabled{% endif %}>
-            <i class="bi bi-box-arrow-in-right me-1"></i>Ustaw kod i zaloguj się
+            <i class="bi bi-box-arrow-in-right me-1"></i>Ustaw hasło i zaloguj się
           </button>
         </form>
         <a href="{% url 'login' %}?cancel=1" class="d-block text-center small text-muted mt-3">
-          <i class="bi bi-arrow-left me-1"></i>To nie ja - wróć do numeru chip
+          <i class="bi bi-arrow-left me-1"></i>To nie ja - wróć do loginu
         </a>
 
-        {% elif stage == 'verify_code' %}
+        {% elif stage == 'verify_password' %}
         <div class="mb-4">
-          <label class="form-label fw-semibold text-center d-block">Kod autoryzujący</label>
+          <label class="form-label fw-semibold">Hasło</label>
           <form method="post">
             {% csrf_token %}
-            <input type="password" maxlength="{{ auth_code_length }}" name="auth_code" autofocus
-                   autocomplete="off" class="form-control code-input"
+            <input type="password" name="password" autofocus
+                   autocomplete="current-password" class="form-control"
                    {% if locked_out %}disabled{% endif %}>
             <input type="hidden" name="next" value="{{ next }}">
             <button type="submit" class="btn btn-login w-100 mt-4" {% if locked_out %}disabled{% endif %}>
@@ -94,21 +88,20 @@
           </form>
         </div>
         <a href="{% url 'login' %}?cancel=1" class="d-block text-center small text-muted mt-3">
-          <i class="bi bi-arrow-left me-1"></i>To nie ja - wróć do numeru chip
+          <i class="bi bi-arrow-left me-1"></i>To nie ja - wróć do loginu
         </a>
 
         {% else %}
         <form method="post">
           {% csrf_token %}
           <div class="mb-4">
-            <label class="form-label fw-semibold text-center d-block">Numer chip</label>
-            <input type="password" inputmode="numeric" pattern="\d{5}" maxlength="5"
-                   name="chip_number" autofocus autocomplete="off"
-                   class="form-control chip-input" {% if locked_out %}disabled{% endif %}>
+            <label class="form-label fw-semibold">Login</label>
+            <input type="text" name="username" autofocus
+                   autocomplete="username" class="form-control" {% if locked_out %}disabled{% endif %}>
           </div>
           <input type="hidden" name="next" value="{{ next }}">
           <button type="submit" class="btn btn-login w-100" {% if locked_out %}disabled{% endif %}>
-            <i class="bi bi-box-arrow-in-right me-1"></i>Zaloguj się
+            <i class="bi bi-box-arrow-in-right me-1"></i>Dalej
           </button>
         </form>
         {% endif %}

@@ -25,6 +25,7 @@
       <thead>
         <tr>
           <th>Imię i nazwisko</th>
+          <th>Login</th>
           <th>Email</th>
           <th>Nr chip</th>
           <th>Status</th>
@@ -35,6 +36,7 @@
         {% for u in users %}
         <tr class="{% if not u.is_active %}table-secondary text-muted{% endif %}">
           <td class="fw-semibold">{{ u.get_full_name|default:u.username }}</td>
+          <td class="text-muted small font-monospace">{{ u.username }}</td>
           <td>{{ u.email|default:"–" }}</td>
           <td class="text-muted small font-monospace">{{ u.profile.chip_number|default:"–" }}</td>
           <td>
