@@ -119,12 +119,6 @@ LOGIN_URL = '/login/'
 LOGIN_REDIRECT_URL = '/'
 LOGOUT_REDIRECT_URL = '/login/'
 
-# Logowanie po numerze chip (ChipNumberBackend); ModelBackend zostaje dla
-# panelu /admin/ (login + numer chip zapisany jako hasło użytkownika).
-AUTHENTICATION_BACKENDS = [
-    'productions.auth_backends.ChipNumberBackend',
-    'django.contrib.auth.backends.ModelBackend',
-]
 
 LANGUAGE_CODE = 'pl'
 TIME_ZONE = 'Europe/Warsaw'

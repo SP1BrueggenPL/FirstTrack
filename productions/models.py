@@ -1,4 +1,3 @@
-from django.contrib.auth.hashers import check_password, make_password
 from django.core.validators import RegexValidator
 from django.db import models
 from django.contrib.auth.models import User
@@ -37,12 +36,8 @@ class UserProfile(models.Model):
     chip_number = models.CharField(
         'Numer chip', max_length=5, unique=True, null=True, blank=True,
         validators=[chip_number_validator],
-        help_text='5-cyfrowy numer używany do logowania (zamiast hasła).',
+        help_text='5-cyfrowy numer identyfikacyjny (karta chip) - nie służy już do logowania.',
     )
-    # Drugi składnik logowania - użytkownik ustawia go sam przy pierwszym
-    # logowaniu (i ponownie po zresetowaniu przez admina). Trzymany jako hash,
-    # nie plain-text, tak jak hasło.
-    auth_code_hash = models.CharField('Hash kodu autoryzującego', max_length=128, blank=True)
     # Pula odbiorców zbiorczych powiadomień (patrz _notification_pool_emails
     # w views.py) obejmuje nie tylko stałą listę adresów z Zarządzania, ale
     # też konta z aplikacji - to pole pozwala wykluczyć konkretną osobę z tej
@@ -58,18 +53,6 @@ class UserProfile(models.Model):
         name = self.user.get_full_name() or self.user.username
         dept = self.get_department_display()
         return f"{name} ({dept})" if dept else name
-
-    @property
-    def has_auth_code(self):
-        return bool(self.auth_code_hash)
-
-    def set_auth_code(self, code):
-        self.auth_code_hash = make_password(code)
-
-    def check_auth_code(self, code):
-        if not self.auth_code_hash or not code:
-            return False
-        return check_password(code, self.auth_code_hash)
 
 
 @receiver(post_save, sender=User)

@@ -3,11 +3,11 @@ from django.urls import path, re_path, include
 from django.conf import settings
 from django.contrib.auth import views as auth_views
 from django.views.static import serve
-from productions.views import chip_login
+from productions.views import login_view
 
 urlpatterns = [
     path('admin/', admin.site.urls),
-    path('login/',  chip_login, name='login'),
+    path('login/',  login_view, name='login'),
     path('logout/', auth_views.LogoutView.as_view(), name='logout'),
     path('', include('productions.urls')),
     # django.conf.urls.static.static() no-ops when DEBUG=False, ale ta apka
