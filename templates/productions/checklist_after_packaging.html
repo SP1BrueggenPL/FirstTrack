@@ -28,6 +28,59 @@
 </div>
 {% endif %}
 
+<!-- Rejestr uwag (korekt) tej produkcji - każde skierowanie do korekty
+     (patrz niżej) to nowy wpis; "Korekta wykonana" zamyka go i wysyła mail
+     do zespołu. Jeśli problem wróci, proces się powtarza (nowy wpis). -->
+{% if corrections %}
+<div class="card mb-3 border-warning">
+  <div class="card-header"><i class="bi bi-journal-text me-2"></i>Rejestr uwag (korekty pakowania)</div>
+  <div class="card-body p-0">
+    <div class="table-responsive">
+      <table class="table table-sm mb-0">
+        <thead class="table-light">
+          <tr>
+            <th>Zgłoszono</th>
+            <th>Uwagi</th>
+            <th>Status</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for c in corrections %}
+          <tr>
+            <td class="text-nowrap small">
+              {{ c.created_at|date:"d.m.Y H:i" }}<br>
+              <span class="text-muted">{{ c.created_by.get_full_name|default:c.created_by.username }}</span>
+            </td>
+            <td class="small" style="white-space:pre-line">{{ c.note }}</td>
+            <td class="small">
+              {% if c.resolved_at %}
+                <span class="badge bg-success">Wykonana</span><br>
+                <span class="text-muted">{{ c.resolved_at|date:"d.m.Y H:i" }} - {{ c.resolved_by.get_full_name|default:c.resolved_by.username }}</span>
+              {% else %}
+                <span class="badge bg-warning text-dark">Otwarta</span>
+              {% endif %}
+            </td>
+            <td>
+              {% if not c.resolved_at %}
+              <form method="post" action="{% url 'checklist_after_packaging' production.pk %}">
+                {% csrf_token %}
+                {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
+                <button type="submit" name="resolve_correction" value="{{ c.pk }}" class="btn btn-outline-success btn-sm">
+                  <i class="bi bi-check2 me-1"></i>Korekta wykonana
+                </button>
+              </form>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endif %}
+
 {% if production.is_packaging_only %}
 <div class="card mb-3 {% if linked_sensory %}border-info{% else %}border-warning{% endif %}">
   <div class="card-header d-flex justify-content-between align-items-center">
@@ -108,7 +161,45 @@
 
   <div class="row">
     <div class="col-lg-8">
-      <!-- Checklista pakowania -->
+      <!-- Dwie nadrzędne pozycje - reszta checklisty pokazuje się dopiero,
+           gdy obie są "Tak" (patrz gate_ok w views.py). -->
+      <div class="card mb-3 {% if not gate_ok %}border-warning{% endif %}">
+        <div class="card-header"><i class="bi bi-box-seam me-2"></i>Opakowanie - pozycje nadrzędne</div>
+        <div class="card-body p-0">
+          <div class="table-responsive">
+            <table class="table checklist-table mb-0">
+              <thead class="table-light">
+                <tr>
+                  <th style="width:18%">Pozycja</th>
+                  <th>Tak / Nie / N/D</th>
+                  <th>Uwagi</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for f in packaging_fs %}
+                  {% if f.instance.item in gate_item_keys %}
+                  {{ f.id }}
+                  <tr>
+                    <td class="fw-semibold">{{ f.instance.get_item_display }}</td>
+                    <td>{% include "productions/_status_radio.html" with field=f.status %}</td>
+                    <td>{{ f.uwagi }}</td>
+                  </tr>
+                  {% endif %}
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      {% if not gate_ok %}
+      <div class="alert alert-warning">
+        <i class="bi bi-exclamation-triangle me-1"></i>Reszta checklisty pojawi się dopiero po uzupełnieniu
+        obu powyższych pozycji na „Tak". Jeśli produkt nie jest zgodny, uzupełnij uwagi powyżej i skieruj
+        produkcję do korekty (przycisk na dole strony).
+      </div>
+      {% else %}
+      <!-- Reszta checklisty pakowania -->
       <div class="card mb-3">
         <div class="card-header"><i class="bi bi-box-seam me-2"></i>Opakowanie</div>
         <div class="card-body p-0">
@@ -126,6 +217,7 @@
               </thead>
               <tbody>
                 {% for f in packaging_fs %}
+                  {% if f.instance.item not in gate_item_keys %}
                   {{ f.id }}
                   <tr>
                     <td class="fw-semibold">{{ f.instance.get_item_display }}</td>
@@ -147,12 +239,14 @@
                     <td>{{ f.kto }}</td>
                     <td>{{ f.kiedy }}</td>
                   </tr>
+                  {% endif %}
                 {% endfor %}
               </tbody>
             </table>
           </div>
         </div>
       </div>
+      {% endif %}
     </div>
     {% include "productions/_requirements_column.html" %}
   </div>
@@ -217,7 +311,10 @@
       </p>
       {% endif %}
 
-      {% if request.user.is_staff %}
+      <!-- Jeden tablet - każdy może podpisać dowolną rolę (bez ograniczenia
+           do własnej tożsamości), żeby cały zespół mógł podpisać się po
+           kolei na tym samym urządzeniu. -->
+      {% if unsigned_sig_fields %}
       <div class="row g-3">
         {% for role, field_name, person_field, person in unsigned_sig_fields %}
         <div class="col-md-4 col-lg-3 team-sig-box" data-role="{{ role }}" data-person-field="{{ person_field }}" {% if not person %}hidden{% endif %}>
@@ -231,25 +328,8 @@
         </div>
         {% endfor %}
       </div>
-      {% if not unsigned_sig_fields %}
-      <p class="text-success small mb-0"><i class="bi bi-check-circle me-1"></i>Wszyscy członkowie zespołu już się podpisali.</p>
-      {% endif %}
-      {% elif my_sig_field %}
-      <div class="row g-3">
-        {% with role=my_sig_field.0 field_name=my_sig_field.1 person_field=my_sig_field.2 person=my_sig_field.3 %}
-        <div class="col-md-4 col-lg-3 team-sig-box" data-role="{{ role }}" data-person-field="{{ person_field }}">
-          <div class="small fw-semibold mb-1 team-sig-name">Twój podpis ({{ role }})</div>
-          <div class="border rounded bg-white" style="touch-action:none; cursor:crosshair;">
-            <canvas class="team-sig-canvas" data-field="{{ field_name }}" style="width:100%; height:110px; display:block;"></canvas>
-          </div>
-          <button type="button" class="btn btn-outline-secondary btn-sm mt-1 sig-clear-btn" data-field="{{ field_name }}">
-            <i class="bi bi-eraser me-1"></i>Wyczyść
-          </button>
-        </div>
-        {% endwith %}
-      </div>
       {% elif all_sig_fields %}
-      <p class="text-muted small mb-0">Nie jesteś przypisany do zespołu tej produkcji - nie masz tu własnego podpisu.</p>
+      <p class="text-success small mb-0"><i class="bi bi-check-circle me-1"></i>Wszyscy członkowie zespołu już się podpisali.</p>
       {% else %}
       <p class="text-muted small mb-0">Brak przypisanego zespołu.</p>
       {% endif %}
@@ -266,18 +346,27 @@
     <button type="submit" name="save" class="btn btn-outline-primary">
       <i class="bi bi-floppy me-1"></i>Zapisz roboczo
     </button>
-    {% if can_accept_stage and packaging_signatures_resolved %}
-    <button type="submit" name="complete" class="btn btn-success">
-      <i class="bi bi-check2-circle me-1"></i>Zatwierdź Etap III
+    {% if not gate_ok %}
+    <button type="submit" name="send_to_correction" class="btn btn-warning">
+      <i class="bi bi-arrow-repeat me-1"></i>Skieruj do korekty
     </button>
+    {% endif %}
+    {% if not gate_ok %}
+    <span class="btn btn-success disabled" title="Obie nadrzędne pozycje (zgodność z próbką wzorcową i z protokołem analizy) muszą być na „Tak"">
+      <i class="bi bi-lock me-1"></i>Zatwierdź Etap III
+    </span>
     {% elif not can_accept_stage %}
     <span class="btn btn-success disabled" title="Dostępne tylko dla osoby akceptującej tę produkcję albo dla działów PP, CE i SD">
       <i class="bi bi-lock me-1"></i>Zatwierdź Etap III
     </span>
-    {% else %}
+    {% elif not packaging_signatures_resolved %}
     <span class="btn btn-success disabled" title="Każda rola zespołu (SD, PP, QA, QL, CE) musi mieć podpis albo być jawnie oznaczona jako „Nie dotyczy"">
       <i class="bi bi-lock me-1"></i>Zatwierdź Etap III
     </span>
+    {% else %}
+    <button type="submit" name="complete" class="btn btn-success">
+      <i class="bi bi-check2-circle me-1"></i>Zatwierdź Etap III
+    </button>
     {% endif %}
     {% endif %}
     <a href="{% url 'pdf_etap2' production.pk %}" class="btn btn-outline-dark ms-auto" target="_blank">

@@ -27,6 +27,7 @@ from django.contrib.auth.decorators import login_required
 from .models import (
     FirstProduction, ChecklistBefore, ChecklistAfter, PostReleaseChecklist, ProductionPhoto,
     EmailLog, EmailSettings, UserProfile, NotificationRecipient, DEPT_CHOICES, ITEM_STATUS,
+    PackagingItem, PackagingCorrection,
 )
 from .forms import (
     FirstProductionForm, SAPImportForm, SAPExcelImportForm,
@@ -772,6 +773,13 @@ def _lock_checklist_before_rows_to_department(form, user):
             continue
         for field_name in field_names:
             form.fields[field_name].disabled = True
+    # Linia pakująca żyje na FirstProduction, nie ChecklistBefore - poza
+    # CHECKLIST_BEFORE_ROW_FIELDS (ten mechanizm zakłada pola na cb, używane
+    # też do wykrycia potwierdzenia działu - patrz CHECKLIST_BEFORE_DEPT_
+    # STATUS_FIELDS/_stamp_checklist_before_confirmation), więc blokowana
+    # osobno. Uzupełnia wyłącznie SC.
+    if dept != 'SC':
+        form.fields['packaging_line'].disabled = True
 
 
 # Działy, których potwierdzenie (imię i nazwisko osoby zapisującej) trafia
@@ -802,7 +810,12 @@ CHECKLIST_BEFORE_STATUS_FIELDS = [
 ]
 
 
-def _checklist_before_fully_filled(cb):
+def _checklist_before_fully_filled(cb, prod=None):
+    """Linia pakująca (prod.packaging_line) jest też wymagana do
+    zatwierdzenia Etapu II, mimo że żyje na FirstProduction, nie na cb -
+    stąd osobny parametr zamiast CHECKLIST_BEFORE_STATUS_FIELDS."""
+    if prod is not None and not prod.packaging_line:
+        return False
     return all(getattr(cb, f, '') for f in CHECKLIST_BEFORE_STATUS_FIELDS)
 
 
@@ -865,11 +878,20 @@ def checklist_before(request, pk):
         if 'complete' in request.POST and not can_accept:
             messages.error(request, 'Zatwierdzenie Etapu II jest dostępne tylko dla działów R&D i PP.')
             return redirect('checklist_before', pk=pk)
-        form = ChecklistBeforeForm(request.POST, instance=instance)
+        # initial musi odzwierciedlać stan w bazie tak samo jak przy GET (wyżej) -
+        # dla pola zablokowanego (dział inny niż SC) Django czyta wartość z
+        # initial, ignorując POST, więc bez tego każdy zapis przez nie-SC
+        # zerowałby już zapisaną linię pakującą.
+        form = ChecklistBeforeForm(request.POST, instance=instance,
+                                    initial={'packaging_line': prod.packaging_line})
         _lock_checklist_before_rows_to_department(form, request.user)
         if form.is_valid():
             cb = form.save(commit=False)
             cb.production = prod
+            # Linia pakująca to pole FirstProduction, nie ChecklistBefore -
+            # zapisywana na produkcji. Musi być ustawiona przed sprawdzeniem
+            # _checklist_before_fully_filled - ono też ją wymaga (patrz tam).
+            prod.packaging_line = form.cleaned_data.get('packaging_line', '')
             _stamp_checklist_before_confirmation(cb, request.user)
             # EAN - karton ma sens tylko, gdy jest etykieta na karton zbiorczy
             # - wiersz jest wtedy ukrywany w UI (patrz checklist_before.html),
@@ -879,16 +901,13 @@ def checklist_before(request, pk):
             # wiersza" przez żaden dział i nie powinno fałszywie potwierdzać SD.
             if cb.collective_label_status != 'tak':
                 cb.ean_karton_status = 'nd'
-            if 'complete' in request.POST and not _checklist_before_fully_filled(cb):
+            if 'complete' in request.POST and not _checklist_before_fully_filled(cb, prod):
                 messages.error(
                     request,
                     'Zatwierdzenie Etapu II jest możliwe dopiero po uzupełnieniu '
-                    'wszystkich pól Tak/Nie/Nie dotyczy checklisty.',
+                    'wszystkich pól Tak/Nie/Nie dotyczy checklisty oraz linii pakującej.',
                 )
                 return redirect('checklist_before', pk=pk)
-            # Linia pakująca to pole FirstProduction, nie ChecklistBefore -
-            # wpisywana tutaj (Etap I), więc zapisywana na produkcji.
-            prod.packaging_line = form.cleaned_data.get('packaging_line', '')
             if 'complete' in request.POST:
                 cb.completed_at = timezone.now()
                 prod.status = 'etap1'
@@ -900,7 +919,7 @@ def checklist_before(request, pk):
     if cb_locked:
         _disable_all_fields(form)
 
-    cb_complete = bool(instance) and _checklist_before_fully_filled(instance)
+    cb_complete = bool(instance) and _checklist_before_fully_filled(instance, prod)
 
     return render(request, 'productions/checklist_before.html', {
         'form': form, 'production': prod, 'can_accept_etap2': can_accept, 'cb_locked': cb_locked,
@@ -1011,45 +1030,29 @@ PACKAGING_SIG_FIELDS = [
     ('CE', 'sig_ce', 'person_ce'),
 ]
 
+# Dwie nadrzędne pozycje checklisty pakowania (patrz PackagingItem.
+# ITEM_CHOICES - to pierwsze dwa wiersze) - reszta listy nie pokazuje się,
+# dopóki obie nie są "tak" (patrz _packaging_gate_ok, szablon
+# checklist_after_packaging.html). Dopóki tak nie jest, można skierować do
+# korekty (patrz PackagingCorrection w models.py).
+PACKAGING_GATE_ITEMS = ('zgodny_wzorcowa', 'zgodny_protokol')
+
+
+def _packaging_gate_ok(status_by_item):
+    return all(status_by_item.get(key) == 'tak' for key in PACKAGING_GATE_ITEMS)
+
 
 def _stage_sig_fields(prod, role_defs):
     return [(role, sig_field, person_field, getattr(prod, person_field))
             for role, sig_field, person_field in role_defs]
 
 
-def _my_sig_field(all_sigs, user):
-    """Pole podpisu (rola/field/osoba) przypisane dokładnie zalogowanemu
-    użytkownikowi - dopasowanie po tożsamości (user.pk), nie po dziale, bo
-    dwie osoby z tego samego działu mogłyby inaczej podpisywać się za
-    siebie nawzajem. Widok podpisywania pokazuje każdemu tylko ten jeden
-    box (patrz checklist_after_sensory/checklist_after_packaging)."""
-    for role, sig_field, person_field, person in all_sigs:
-        if person is not None and person.pk == user.pk:
-            return (role, sig_field, person_field, person)
-    return None
-
-
 def _sig_status(instance, all_sigs):
-    """Lista (rola, osoba, czy_podpisano) do pokazania statusu podpisów bez
-    ujawniania samej treści (obrazu) cudzego podpisu - patrz
-    _lock_sig_fields_to_person niżej."""
+    """Lista (rola, osoba, czy_podpisano) do pokazania statusu podpisów -
+    jeden tablet, każdy może podpisać dowolną rolę (patrz
+    checklist_after_sensory/checklist_after_packaging)."""
     return [(role, person, bool(getattr(instance, sig_field)))
             for role, sig_field, person_field, person in all_sigs if person is not None]
-
-
-def _lock_sig_fields_to_person(form, user, all_sigs):
-    """Podpis danej roli może złożyć tylko osoba faktycznie przypisana do
-    niej w zespole (person_<rola> na produkcji) - disabled=True sprawia, że
-    Django ignoruje przesłaną wartość nawet gdyby ktoś odblokował pole lub
-    narysował coś na cudzym (ukrytym w UI) canvasie. Administratorzy
-    (is_staff) mogą uzupełnić podpis każdej roli."""
-    if user is not None and user.is_staff:
-        return
-    for role, sig_field, person_field, person in all_sigs:
-        if sig_field not in form.fields:
-            continue
-        if person is None or user is None or person.pk != user.pk:
-            form.fields[sig_field].disabled = True
 
 
 _SENSORY_TEAM_FIELDS = ('person_sd', 'person_qa', 'person_rd', 'person_te', 'person_ce', 'person_sl')
@@ -1211,12 +1214,12 @@ CHECKLIST_BEFORE_UWAGI_LABELS = [
     ('Czy maszyna produkcyjna jest przystosowana do wymogów technologicznych?', 'machine_suitable_production_uwagi'),
     ('Czy maszyna pakująca jest przystosowana do wymogów technologicznych?', 'machine_suitable_packaging_uwagi'),
     ('Layout opakowania', 'packaging_layout_uwagi'),
-    ('Etykieta na karton zbiorczy', 'collective_label_uwagi'),
+    ('Etykieta UMK - SAP', 'etykieta_umk_uwagi'),
     ('Format daty i poprawność daty', 'date_format_uwagi'),
     ('Czy jest założony BOM?', 'bom_set_uwagi'),
     ('EAN - etykieta', 'ean_etykieta_uwagi'),
     ('EAN - karton', 'ean_karton_uwagi'),
-    ('Etykieta UMK', 'etykieta_umk_uwagi'),
+    ('Etykieta na karton zbiorczy', 'collective_label_uwagi'),
     ('Wymagane dodatkowe próbki dla klienta?', 'additional_samples_uwagi'),
 ]
 
@@ -1251,11 +1254,9 @@ def checklist_after_sensory(request, pk):
         return redirect('checklist_after_sensory', pk=pk)
 
     all_sigs = _stage_sig_fields(prod, SENSORY_SIG_FIELDS)
-    my_sig_field = _my_sig_field(all_sigs, request.user)
 
     sensory_fs = SensoryParamFormSet(queryset=instance.sensory_params.all(), prefix='sensory')
-    form = ChecklistAfterSensoryForm(instance=instance, production=prod, user=request.user)
-    _lock_sig_fields_to_person(form, request.user, all_sigs)
+    form = ChecklistAfterSensoryForm(instance=instance, production=prod)
     can_accept_stage = _can_accept_sensory_stage(request.user, prod)
 
     if request.method == 'POST':
@@ -1274,8 +1275,7 @@ def checklist_after_sensory(request, pk):
                 )
             return redirect('checklist_after_sensory', pk=pk)
         form       = ChecklistAfterSensoryForm(request.POST, request.FILES, instance=instance,
-                                                production=prod, user=request.user)
-        _lock_sig_fields_to_person(form, request.user, all_sigs)
+                                                production=prod)
         sensory_fs = SensoryParamFormSet(request.POST, queryset=instance.sensory_params.all(), prefix='sensory')
         if form.is_valid() and sensory_fs.is_valid():
             ca = form.save(commit=False)
@@ -1325,7 +1325,6 @@ def checklist_after_sensory(request, pk):
         'sensory_locked': sensory_locked,
         'can_accept_stage': can_accept_stage,
         'team_sig_fields': all_sigs,
-        'my_sig_field': my_sig_field,
         'sig_status': _sig_status(instance, all_sigs),
         'sl_field': _sl_photo_field(prod),
         'link_form': link_form,
@@ -1448,6 +1447,22 @@ def checklist_after_packaging(request, pk):
     instance = _get_or_create_checklist_after(prod)
     packaging_locked = bool(instance.completed_at)
 
+    # Oznaczenie korekty jako wykonanej - niezależna akcja księgowa (nie
+    # dotyczy samej checklisty), dostępna nawet gdy pakowanie jest już
+    # zablokowane (patrz niżej).
+    if request.method == 'POST' and 'resolve_correction' in request.POST:
+        correction = get_object_or_404(
+            PackagingCorrection, pk=request.POST['resolve_correction'], checklist=instance,
+        )
+        if not correction.resolved_at:
+            correction.resolved_at = timezone.now()
+            correction.resolved_by = request.user
+            correction.save(update_fields=['resolved_at', 'resolved_by'])
+            _notify_safely(_send_packaging_correction_resolved_email, prod, correction, request.user)
+            messages.success(request, 'Korekta oznaczona jako wykonana - wysłano mail do zespołu.')
+        next_url = request.POST.get('next', '')
+        return redirect(f"{reverse('checklist_after_packaging', args=[pk])}{'?next=' + next_url if next_url else ''}")
+
     if request.method == 'POST' and packaging_locked:
         messages.error(
             request,
@@ -1457,7 +1472,7 @@ def checklist_after_packaging(request, pk):
         return redirect('checklist_after_packaging', pk=pk)
 
     packaging_fs = PackagingItemFormSet(queryset=instance.packaging_items.all(), prefix='packaging')
-    form = ChecklistAfterPackagingForm(instance=instance, production=prod, user=request.user)
+    form = ChecklistAfterPackagingForm(instance=instance, production=prod)
     # Dostępne też ze strony powiązanej produkcji sensorycznej ("Pakowanie
     # (powiązane zlecenie)") - next pozwala po zatwierdzeniu wrócić tam,
     # skąd użytkownik faktycznie przyszedł, a nie zawsze na tę (pakującą)
@@ -1465,8 +1480,6 @@ def checklist_after_packaging(request, pk):
     next_url = request.GET.get('next', '')
 
     all_sigs = _stage_sig_fields(prod, PACKAGING_SIG_FIELDS)
-    my_sig_field = _my_sig_field(all_sigs, request.user)
-    _lock_sig_fields_to_person(form, request.user, all_sigs)
     # Wiersz zostaje w liście dopóki dany dział jeszcze się nie podpisał -
     # nawet zanim ktokolwiek wybierze osobę w "Zespole" (pole podpisu ma się
     # pojawić od razu po wyborze, patrz JS w _sig_canvas_js.html, a nie
@@ -1485,11 +1498,25 @@ def checklist_after_packaging(request, pk):
             )
             return redirect(f"{reverse('checklist_after_packaging', args=[pk])}{'?next=' + next_url if next_url else ''}")
         form         = ChecklistAfterPackagingForm(request.POST, request.FILES, instance=instance,
-                                                     production=prod, user=request.user)
-        _lock_sig_fields_to_person(form, request.user, all_sigs)
+                                                     production=prod)
         packaging_fs = PackagingItemFormSet(request.POST, request.FILES, queryset=instance.packaging_items.all(), prefix='packaging')
         if form.is_valid() and packaging_fs.is_valid():
             ca = form.save(commit=False)
+            gate_status = {f.instance.item: f.cleaned_data.get('status') for f in packaging_fs.forms}
+            gate_ok = _packaging_gate_ok(gate_status)
+            if 'send_to_correction' in request.POST and gate_ok:
+                messages.info(
+                    request,
+                    'Obie nadrzędne pozycje są już na "tak" - nie trzeba kierować do korekty.',
+                )
+                return redirect(f"{reverse('checklist_after_packaging', args=[pk])}{'?next=' + next_url if next_url else ''}")
+            if 'complete' in request.POST and not gate_ok:
+                messages.error(
+                    request,
+                    'Zatwierdzenie jest możliwe dopiero po uzupełnieniu "Tak" dla obu nadrzędnych '
+                    'pozycji (zgodność z próbką wzorcową i z protokołem analizy).',
+                )
+                return redirect(f"{reverse('checklist_after_packaging', args=[pk])}{'?next=' + next_url if next_url else ''}")
             if 'complete' in request.POST and not all(
                 f.cleaned_data.get('status') for f in packaging_fs.forms
             ):
@@ -1513,6 +1540,22 @@ def checklist_after_packaging(request, pk):
             ca.save()
             packaging_fs.save()
             _apply_packaging_team_selection(prod, form)
+
+            if 'send_to_correction' in request.POST:
+                uwagi_by_item = {f.instance.item: f.cleaned_data.get('uwagi') for f in packaging_fs.forms}
+                item_labels = dict(PackagingItem.ITEM_CHOICES)
+                note = '\n'.join(
+                    f'{item_labels[key]}: {gate_status.get(key) or "–"} - {uwagi_by_item.get(key) or "(brak uwag)"}'
+                    for key in PACKAGING_GATE_ITEMS
+                )
+                PackagingCorrection.objects.create(checklist=instance, created_by=request.user, note=note)
+                messages.warning(
+                    request,
+                    'Produkcja skierowana do korekty - po naprawieniu kliknij "Korekta wykonana" '
+                    'w rejestrze uwag powyżej.',
+                )
+                return redirect(f"{reverse('checklist_after_packaging', args=[pk])}{'?next=' + next_url if next_url else ''}")
+
             # Etap pakowania nie generuje już własnego maila - jego treść
             # trafia dodatkowo do końcowego maila ze zwolnieniem (Etap III).
             messages.success(request, 'Etap III zatwierdzony.' if 'complete' in request.POST else 'Checklista pakowania zapisana.')
@@ -1536,6 +1579,8 @@ def checklist_after_packaging(request, pk):
 
     packaging_sig_status = _packaging_sig_status(prod, instance)
     packaging_signatures_resolved = all(state in ('na', 'signed') for _, _, state in packaging_sig_status)
+    gate_status = {pi.item: pi.status for pi in instance.packaging_items.all()}
+    gate_ok = _packaging_gate_ok(gate_status)
 
     return render(request, 'productions/checklist_after_packaging.html', {
         'form': form,
@@ -1544,13 +1589,15 @@ def checklist_after_packaging(request, pk):
         'checklist': instance,
         'unsigned_sig_fields': unsigned,
         'all_sig_fields': all_sigs,
-        'my_sig_field': my_sig_field,
         'packaging_sig_status': packaging_sig_status,
         'packaging_signatures_resolved': packaging_signatures_resolved,
         'linked_sensory': linked_sensory,
         'can_accept_stage': can_accept_stage,
         'packaging_locked': packaging_locked,
         'requirements': _checklist_before_requirements(getattr(prod, 'checklist_before', None)),
+        'gate_item_keys': PACKAGING_GATE_ITEMS,
+        'gate_ok': gate_ok,
+        'corrections': instance.packaging_corrections.all(),
         'step': 2,
         'next_url': next_url,
     })
@@ -2280,6 +2327,29 @@ def _send_post_release_email(prod, pr, user):
         f'Finalna akceptacja?: {final_labels.get(pr.final_acceptance_status, "–")}',
         '',
         f'Zgłosił: {user.get_full_name() or user.username}',
+        '',
+        '-- FirstTrack, H. & J. Brüggen KG --',
+    ])
+    _send_and_log(prod, subject, body, recipients)
+
+
+def _send_packaging_correction_resolved_email(prod, correction, user):
+    """Checklista pakowania (Etap III) - po oznaczeniu korekty (dwie
+    nadrzędne pozycje: zgodność z próbką wzorcową / protokołem analizy) jako
+    wykonanej, informuje zespół, że problem został naprawiony i można to
+    zweryfikować (patrz PackagingCorrection, checklist_after_packaging)."""
+    recipients = _production_team_recipients(prod)
+    if not recipients:
+        return
+    subject = f'[FirstTrack] Korekta wykonana (pakowanie) – {prod.product_name}'
+    body = '\n'.join([
+        f'Korekta zgłoszona podczas checklisty pakowania dla produkcji „{prod.product_name}" '
+        f'(zlecenie SAP {prod.sap_zlecenie or "–"}) została oznaczona jako wykonana - można zweryfikować.',
+        '',
+        'Zgłoszony problem:',
+        correction.note or '–',
+        '',
+        f'Wykonanie zgłosił: {user.get_full_name() or user.username}',
         '',
         '-- FirstTrack, H. & J. Brüggen KG --',
     ])

@@ -456,6 +456,32 @@ class PackagingItem(models.Model):
             _archive_production_photo(self.checklist.production, 'product', self.photo)
 
 
+class PackagingCorrection(models.Model):
+    """Rejestr korekt checklisty pakowania (Etap III) - dwie nadrzędne
+    pozycje (zgodność z próbką wzorcową / protokołem analizy, patrz
+    PackagingItem.ITEM_CHOICES) muszą być "tak", zanim reszta checklisty w
+    ogóle się pokaże (patrz _packaging_gate_ok w views.py). Dopóki nie są,
+    można skierować do korekty - każde zgłoszenie to nowy wpis tutaj, a
+    "Korekta wykonana" wysyła mail do zespołu i zamyka wpis. Jeśli problem
+    wróci, proces się powtarza (nowy wpis) - stąd rejestr, nie pojedynczy
+    stan."""
+    checklist = models.ForeignKey(
+        ChecklistAfter, on_delete=models.CASCADE, related_name='packaging_corrections',
+    )
+    note = models.TextField('Uwagi', blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    created_by = models.ForeignKey(
+        User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+',
+    )
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    resolved_by = models.ForeignKey(
+        User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+',
+    )
+
+    class Meta:
+        ordering = ['-created_at']
+
+
 # ──────────────────────────────────────────────────────────
 # Etap V – Zwolnienie do sprzedaży (opcjonalny, po Etapie IV)
 # ──────────────────────────────────────────────────────────
