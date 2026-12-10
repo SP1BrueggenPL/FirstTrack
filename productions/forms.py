@@ -311,6 +311,14 @@ class FirstProductionForm(forms.ModelForm):
         if self.instance.pk:
             self.fields['fert_number'].disabled = True
 
+        # Dane SAP (Zlecenie, Nr materiału, Nazwa produktu) - niezmienne po
+        # utworzeniu produkcji, bez wyjątku (także dla admina) - pola zostają
+        # widoczne (zaszarzone), w przeciwieństwie do numeru FERT, który jest
+        # w edycji w ogóle ukrywany w szablonie.
+        if self.instance.pk:
+            for field_name in ('sap_zlecenie', 'sap_material', 'product_name'):
+                self.fields[field_name].disabled = True
+
         # disabled=True (nie tylko ukrycie w szablonie) - Django ignoruje
         # przesłaną wartość i przy zapisie zachowuje dotychczasową (patrz
         # BaseForm._clean_fields), więc ograniczenie działa nawet gdyby ktoś
@@ -394,8 +402,9 @@ class LinkPackagingForm(forms.Form):
 
 class ChecklistBeforeForm(forms.ModelForm):
     # Linia pakująca to pole FirstProduction.packaging_line, nie ChecklistBefore -
-    # wpisywana tutaj (Etap I), a nie w checkliście Etapu II (patrz widoki
-    # checklist_before/_get_or_create_checklist_after).
+    # uzupełniana tutaj (checklista przed produkcją, Etap II) wyłącznie przez SC
+    # i wymagana do zatwierdzenia (patrz _lock_checklist_before_rows_to_department/
+    # _checklist_before_fully_filled w views.py).
     packaging_line = forms.CharField(
         label='Linia pakująca', max_length=50, required=False,
         widget=forms.TextInput(attrs={'class': 'form-control form-control-sm'}),
@@ -500,24 +509,6 @@ PACKAGING_TEAM_NA_FIELDS = {
 }
 
 
-def _lock_team_fields_to_department(form, user, field_depts):
-    """Każda rola w zespole jest wybierana tylko przez osobę z tego samego
-    działu (np. RD nie może wybrać osoby SD) - poza Sprzedażą Lubeck, którą
-    wybiera dział SD (SL pracuje zdalnie, nie loguje się do checklisty).
-    Administratorzy (is_staff) i R&D mogą uzupełnić wszystkie role w
-    zespole (R&D koordynuje cały zespół pierwszej produkcji)."""
-    if user is None or user.is_staff:
-        return
-    dept = getattr(getattr(user, 'profile', None), 'department', '') or ''
-    if dept == 'RD':
-        return
-    for field_name, allowed_dept in field_depts.items():
-        if dept != allowed_dept:
-            form.fields[field_name].disabled = True
-    if 'person_sl' in form.fields and dept != 'SD':
-        form.fields['person_sl'].disabled = True
-
-
 # Krok 1 – parametry sensoryczne
 class ChecklistAfterSensoryForm(forms.ModelForm):
     production_date = forms.DateField(
@@ -541,14 +532,13 @@ class ChecklistAfterSensoryForm(forms.ModelForm):
         widget=forms.RadioSelect(attrs={'class': 'status-radio'}),
     )
 
-    def __init__(self, *args, production=None, user=None, **kwargs):
+    def __init__(self, *args, production=None, **kwargs):
         super().__init__(*args, **kwargs)
         team_fields = ('person_sd', 'person_qa', 'person_rd', 'person_te', 'person_ce', 'person_sl')
         if production is not None:
             for field_name in team_fields:
                 self.initial[field_name] = getattr(production, field_name)
         _use_full_name_labels(self, *team_fields)
-        _lock_team_fields_to_department(self, user, SENSORY_TEAM_FIELD_DEPTS)
 
     class Meta:
         model = ChecklistAfter
@@ -582,7 +572,7 @@ class ChecklistAfterPackagingForm(forms.ModelForm):
     person_ql = _person_or_na_field('QL', 'QL')
     person_ce = _person_or_na_field('CE', 'CE')
 
-    def __init__(self, *args, production=None, user=None, **kwargs):
+    def __init__(self, *args, production=None, **kwargs):
         super().__init__(*args, **kwargs)
         team_fields = ('person_sd', 'person_pp', 'person_qa', 'person_ql', 'person_ce')
         if production is not None:
@@ -603,7 +593,6 @@ class ChecklistAfterPackagingForm(forms.ModelForm):
                     value = getattr(production, field_name) or getattr(source, field_name)
                     self.initial[field_name] = value
         _use_full_name_labels(self, *team_fields)
-        _lock_team_fields_to_department(self, user, PACKAGING_TEAM_FIELD_DEPTS)
 
     class Meta:
         model = ChecklistAfter

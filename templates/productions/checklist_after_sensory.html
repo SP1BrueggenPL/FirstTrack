@@ -274,7 +274,10 @@
       </ul>
       {% endif %}
 
-      {% if request.user.is_staff %}
+      <!-- Jeden tablet - każdy może podpisać dowolną rolę (bez ograniczenia
+           do własnej tożsamości), żeby cały zespół mógł podpisać się po
+           kolei na tym samym urządzeniu. -->
+      {% if team_sig_fields %}
       <div class="row g-3">
         {% for role, field_name, person_field, person in team_sig_fields %}
         <div class="col-md-4 col-lg-3 team-sig-box" data-role="{{ role }}" data-person-field="{{ person_field }}" {% if not person %}hidden{% endif %}>
@@ -288,22 +291,6 @@
         </div>
         {% endfor %}
       </div>
-      {% elif my_sig_field %}
-      <div class="row g-3">
-        {% with role=my_sig_field.0 field_name=my_sig_field.1 person_field=my_sig_field.2 person=my_sig_field.3 %}
-        <div class="col-md-4 col-lg-3 team-sig-box" data-role="{{ role }}" data-person-field="{{ person_field }}">
-          <div class="small fw-semibold mb-1 team-sig-name">Twój podpis ({{ role }})</div>
-          <div class="border rounded bg-white" style="touch-action:none; cursor:crosshair;">
-            <canvas class="team-sig-canvas" data-field="{{ field_name }}" style="width:100%; height:110px; display:block;"></canvas>
-          </div>
-          <button type="button" class="btn btn-outline-secondary btn-sm mt-1 sig-clear-btn" data-field="{{ field_name }}">
-            <i class="bi bi-eraser me-1"></i>Wyczyść
-          </button>
-        </div>
-        {% endwith %}
-      </div>
-      {% elif team_sig_fields %}
-      <p class="text-muted small mb-0">Nie jesteś przypisany do zespołu tej produkcji - nie masz tu własnego podpisu.</p>
       {% else %}
       <p class="text-muted small mb-0">Brak przypisanego zespołu.</p>
       {% endif %}

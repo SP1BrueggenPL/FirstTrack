@@ -40,6 +40,23 @@ _FULL_CHECKLIST_BEFORE_STATUS = {
         'ean_etykieta_status', 'ean_karton_status', 'etykieta_umk_status', 'additional_samples_status',
     ]
 }
+# Linia pakująca (FirstProduction.packaging_line) jest teraz też wymagana do
+# zatwierdzenia Etapu II (patrz _checklist_before_fully_filled) - nie jest to
+# pole statusu Tak/Nie/Nie dotyczy, stąd osobno od pętli wyżej.
+_FULL_CHECKLIST_BEFORE_STATUS['packaging_line'] = 'L1'
+
+
+def _create_full_checklist_before(prod, **overrides):
+    """ChecklistBefore.objects.create(**_FULL_CHECKLIST_BEFORE_STATUS) nie
+    działa wprost, odkąd doszła linia pakująca - żyje na FirstProduction, nie
+    na ChecklistBefore (patrz ChecklistBeforeForm.packaging_line w forms.py),
+    więc trzeba ją rozdzielić i zapisać osobno."""
+    data = {**_FULL_CHECKLIST_BEFORE_STATUS, **overrides}
+    packaging_line = data.pop('packaging_line', '')
+    if packaging_line:
+        prod.packaging_line = packaging_line
+        prod.save(update_fields=['packaging_line'])
+    return ChecklistBefore.objects.create(production=prod, **data)
 
 
 def _formset_status_fields(prefix, queryset):
@@ -652,7 +669,7 @@ class ReleaseDecisionWorkflowTests(TestCase):
         # pola Tak/Nie/Nie dotyczy muszą być wypełnione, żeby dało się
         # zatwierdzić (patrz item #4) - w realnym procesie wypełniłyby je
         # poszczególne działy, tutaj od razu zakładamy komplet.
-        ChecklistBefore.objects.create(production=self.prod, **_FULL_CHECKLIST_BEFORE_STATUS)
+        _create_full_checklist_before(self.prod)
         self.client.force_login(self.rd)
         self.client.post(f'/{self.prod.pk}/etap1/', {'complete': '1', **_FULL_CHECKLIST_BEFORE_STATUS})
         self.client.force_login(self.sd)
@@ -814,8 +831,12 @@ class ReleaseDecisionWorkflowTests(TestCase):
         # (wymaga teraz wypełnienia wszystkich pól, patrz item #4).
         cb = prod.checklist_before
         for field, value in _FULL_CHECKLIST_BEFORE_STATUS.items():
+            if field == 'packaging_line':
+                continue  # żyje na FirstProduction, nie na cb (patrz niżej)
             setattr(cb, field, value)
         cb.save()
+        prod.packaging_line = _FULL_CHECKLIST_BEFORE_STATUS['packaging_line']
+        prod.save(update_fields=['packaging_line'])
         self.client.force_login(self.rd)
         self.client.post(f'/{prod.pk}/etap1/', {'complete': '1'})
         self.client.force_login(self.sd)
@@ -825,24 +846,51 @@ class ReleaseDecisionWorkflowTests(TestCase):
 
 
 class PackagingLineEtap1Tests(TestCase):
-    """Linia pakująca jest wpisywana w Etapie I (nie w checkliście Etapu II
-    sensorycznej/pakowania) i zapisywana na samej produkcji."""
+    """Linia pakująca (FirstProduction.packaging_line) jest wpisywana w
+    checkliście przed produkcją (Etap II, URL /etap1/) wyłącznie przez SC i
+    wymagana do zatwierdzenia tego etapu - w checkliście sensorycznej/
+    pakowania (Etap III) jest już tylko wyświetlana, nie do edycji."""
 
     def setUp(self):
-        self.sd = _make_user('sduser', 'SD')
-        self.client.force_login(self.sd)
+        self.sc = _make_user('scuser', 'SC')
         self.prod = FirstProduction.objects.create(
             sap_zlecenie='55555555', sap_material='6666', product_name='Test3', scope='full')
 
-    def test_etap1_saves_packaging_line_on_production(self):
-        self.client.post(f'/{self.prod.pk}/etap1/', {
-            'packaging_line': 'L3', 'save': '1',
-        })
+    def test_sc_saves_packaging_line_on_production(self):
+        self.client.force_login(self.sc)
+        self.client.post(f'/{self.prod.pk}/etap1/', {'packaging_line': 'L3'})
         self.prod.refresh_from_db()
         self.assertEqual(self.prod.packaging_line, 'L3')
 
+    def test_non_sc_cannot_edit_packaging_line(self):
+        self.prod.packaging_line = 'L9'
+        self.prod.save(update_fields=['packaging_line'])
+        sd = _make_user('plsduser', 'SD')
+        self.client.force_login(sd)
+        resp = self.client.get(f'/{self.prod.pk}/etap1/')
+        self.assertTrue(resp.context['form'].fields['packaging_line'].disabled)
+        self.client.post(f'/{self.prod.pk}/etap1/', {'packaging_line': 'L3'})
+        self.prod.refresh_from_db()
+        self.assertEqual(self.prod.packaging_line, 'L9')  # niezmieniona - pole zablokowane
+
+    def test_complete_blocked_without_packaging_line(self):
+        _create_full_checklist_before(self.prod, packaging_line='')
+        rd = _make_user('plrduser', 'RD')
+        self.client.force_login(rd)
+        resp = self.client.post(f'/{self.prod.pk}/etap1/', {
+            'complete': '1', **{**_FULL_CHECKLIST_BEFORE_STATUS, 'packaging_line': ''},
+        })
+        self.assertEqual(resp.status_code, 302)
+        self.prod.refresh_from_db()
+        self.assertNotEqual(self.prod.status, 'etap1')
+
     def test_etap2_sensory_form_has_no_packaging_line_input(self):
-        self.client.post(f'/{self.prod.pk}/etap1/', {'packaging_line': 'L3', 'save': '1'})
+        self.client.force_login(self.sc)
+        self.client.post(f'/{self.prod.pk}/etap1/', {'packaging_line': 'L3'})
+        # SC uzupełnia linię pakującą, ale nie należy do zespołu sensoryki
+        # (patrz _can_view_sensory_checklist) - do podglądu checklisty
+        # logujemy się jako SD.
+        self.client.force_login(_make_user('plsdviewer', 'SD'))
         resp = self.client.get(f'/{self.prod.pk}/etap2/sensoryczne/')
         self.assertNotIn('packaging_line', resp.context['form'].fields)
         self.assertContains(resp, 'L3')  # wyświetlana, nie do edycji
@@ -1400,7 +1448,7 @@ class ChecklistBeforeApproveButtonVisibilityTests(TestCase):
         self.assertContains(resp, 'uzupełnieniu wszystkich pól')
 
     def test_button_active_when_complete(self):
-        ChecklistBefore.objects.create(production=self.prod, **_FULL_CHECKLIST_BEFORE_STATUS)
+        _create_full_checklist_before(self.prod)
         resp = self.client.get(f'/{self.prod.pk}/etap1/')
         self.assertContains(resp, 'name="complete"')
 
@@ -1911,8 +1959,9 @@ class StageRelabelTests(TestCase):
 class TeamSelectionMovedToChecklistTests(TestCase):
     """Zespół nie jest już wybierany przy edycji produkcji - jest wybierany
     bezpośrednio na checkliście sensoryki (SD, QA, R&D, PT, CE, Sprzedaż
-    Lubeck) i pakowania (SD, PP, QA, QL, CE, Sprzedaż Lubeck), przez osobę z
-    odpowiedniego działu (Sprzedaż Lubeck - przez SD)."""
+    Lubeck) i pakowania (SD, PP, QA, QL, CE, Sprzedaż Lubeck). "Jeden tablet" -
+    bez blokady działowej każdy zalogowany użytkownik może uzupełnić dowolną
+    rolę (patrz RDFullTeamAccessTests)."""
 
     def setUp(self):
         self.sd = _make_user('sduser', 'SD')
@@ -1967,9 +2016,6 @@ class TeamSelectionMovedToChecklistTests(TestCase):
         return self.client.post(f'/{self.prod.pk}/etap2/sensoryczne/', data)
 
     def test_rd_user_can_pick_any_role(self):
-        # R&D koordynuje cały zespół pierwszej produkcji i może uzupełnić
-        # każdą rolę (patrz RDFullTeamAccessTests) - inaczej niż pozostałe
-        # działy, ograniczone do własnej roli.
         self.client.force_login(self.rd)
         self._sensory_post({'person_rd': str(self.rd.pk), 'person_sd': str(self.sd.pk)})
         self.prod.refresh_from_db()
@@ -1982,25 +2028,24 @@ class TeamSelectionMovedToChecklistTests(TestCase):
         self.prod.refresh_from_db()
         self.assertEqual(self.prod.person_sl_id, self.sl.pk)
 
-    def test_qa_user_cannot_pick_sl_role(self):
+    def test_qa_user_can_pick_sl_role(self):
+        # "Jeden tablet" - bez blokady działowej każdy może wybrać dowolną rolę.
         self.client.force_login(self.qa)
         self._sensory_post({'person_sl': str(self.sl.pk), 'person_qa': str(self.qa.pk)})
         self.prod.refresh_from_db()
-        self.assertIsNone(self.prod.person_sl_id)  # zablokowane - tylko SD wybiera SL
+        self.assertEqual(self.prod.person_sl_id, self.sl.pk)
         self.assertEqual(self.prod.person_qa_id, self.qa.pk)
 
     def test_packaging_prefills_sd_qa_ce_from_sensory(self):
-        # Każda rola jest wybierana tylko przez osobę z tego działu - SD nie
-        # może ustawić QA/CE za nich, więc symulujemy trzy osobne osoby
-        # zapisujące checklistę sensoryczną, każda swoją rolę.
+        # "Jeden tablet" - jedna osoba uzupełnia od razu całą listę w jednym
+        # zapisie checklisty sensorycznej, zamiast każda rola osobno.
         self.client.force_login(self.sd)
-        self._sensory_post({'person_sd': str(self.sd.pk)})
-        self.client.force_login(self.qa)
-        self._sensory_post({'person_qa': str(self.qa.pk)})
-        self.client.force_login(self.ce)
-        self._sensory_post({'person_ce': str(self.ce.pk)})
+        self._sensory_post({
+            'person_sd': str(self.sd.pk),
+            'person_qa': str(self.qa.pk),
+            'person_ce': str(self.ce.pk),
+        })
 
-        self.client.force_login(self.sd)
         resp = self.client.get(f'/{self.prod.pk}/etap2/pakowanie/')
         self.assertContains(resp, f'<option value="{self.sd.pk}" selected>')
         self.assertContains(resp, f'<option value="{self.qa.pk}" selected>')
@@ -2254,7 +2299,7 @@ class ReleaseProductionRestrictedToSdCeTests(TestCase):
         self.rd = _make_user('rduser', 'RD')
         self.prod = FirstProduction.objects.create(
             sap_zlecenie='1', product_name='X', scope='full', person_sd=self.sd, acceptor=self.sd)
-        ChecklistBefore.objects.create(production=self.prod, **_FULL_CHECKLIST_BEFORE_STATUS)
+        _create_full_checklist_before(self.prod)
         self.client.force_login(self.rd)
         self.client.post(f'/{self.prod.pk}/etap1/', {'complete': '1', **_FULL_CHECKLIST_BEFORE_STATUS})
         self.client.force_login(self.sd)
@@ -2524,11 +2569,11 @@ class SignatureBoxLiveRevealMarkupTests(TestCase):
         self.assertContains(resp, 'class="col-md-4 col-lg-3 team-sig-box" data-role="PP" data-person-field="person_pp" hidden')
 
 
-class SignatureBoxOwnOnlyTests(TestCase):
-    """Zwykły (nie-staff) użytkownik widzi i może podpisać wyłącznie swój
-    własny box podpisu - nie widzi cudzych podpisów ani nie może ich złożyć
-    za kogoś innego (patrz _lock_sig_fields_to_person / _my_sig_field w
-    views.py)."""
+class OneTabletSignatureTests(TestCase):
+    """"Jeden tablet" - każdy zalogowany użytkownik widzi wszystkie boxy
+    podpisów zespołu (nie tylko swój) i może podpisać dowolną rolę, bo cały
+    zespół podpisuje się po kolei na tym samym urządzeniu (patrz
+    _stage_sig_fields w views.py - bez blokady do własnej tożsamości)."""
 
     def setUp(self):
         self.sd = _make_user('ownsig_sd', 'SD')
@@ -2538,25 +2583,18 @@ class SignatureBoxOwnOnlyTests(TestCase):
             sap_zlecenie='1', product_name='X', scope='full',
             person_sd=self.sd, person_rd=self.rd)
 
-    def test_assigned_user_sees_only_own_signature_box(self):
-        self.client.force_login(self.sd)
-        resp = self.client.get(f'/{self.prod.pk}/etap2/sensoryczne/')
-        self.assertContains(resp, 'Twój podpis (SD)')
-        self.assertNotContains(resp, 'data-person-field="person_rd"')
-
-    def test_unassigned_user_sees_no_signature_box(self):
+    def test_outsider_sees_all_assigned_signature_boxes(self):
         self.client.force_login(self.outsider)
         resp = self.client.get(f'/{self.prod.pk}/etap2/sensoryczne/')
-        # '.team-sig-box' też pojawia się jako selektor CSS/JS w
-        # _sig_canvas_js.html (zawsze dołączanym) - sprawdzamy brak
-        # faktycznie wyrenderowanego diva z podpisem, a nie samego ciągu.
-        self.assertNotContains(resp, 'class="col-md-4 col-lg-3 team-sig-box"')
-        self.assertContains(resp, 'Nie jesteś przypisany')
+        self.assertContains(
+            resp, 'class="col-md-4 col-lg-3 team-sig-box" data-role="SD" data-person-field="person_sd" >')
+        self.assertContains(
+            resp, 'class="col-md-4 col-lg-3 team-sig-box" data-role="R&amp;D" data-person-field="person_rd" >')
 
-    def test_submitting_someone_elses_signature_is_ignored(self):
-        # SD próbuje narzucić podpis R&D - pole sig_rd jest zablokowane
-        # (disabled), więc Django po cichu ignoruje przesłaną wartość.
-        self.client.force_login(self.sd)
+    def test_outsider_can_submit_someone_elses_signature(self):
+        # QA (nieprzypisany do żadnej roli w tej produkcji) podpisuje za R&D -
+        # dozwolone, bo to jeden wspólny tablet dla całego zespołu.
+        self.client.force_login(self.outsider)
         self.client.get(f'/{self.prod.pk}/etap2/sensoryczne/')
         self.prod.refresh_from_db()
         sensory_params = self.prod.checklist_after.sensory_params.all()
@@ -2565,14 +2603,14 @@ class SignatureBoxOwnOnlyTests(TestCase):
             'sensory-TOTAL_FORMS': str(sensory_params.count()),
             'sensory-INITIAL_FORMS': str(sensory_params.count()),
             **{f'sensory-{i}-id': str(sp.pk) for i, sp in enumerate(sensory_params)},
-            'sig_rd': 'data:image/png;base64,forged',
-            'sig_sd': 'data:image/png;base64,own',
+            'sig_rd': 'data:image/png;base64,rd',
+            'sig_sd': 'data:image/png;base64,sd',
             'save': '1',
         })
         ca = self.prod.checklist_after
         ca.refresh_from_db()
-        self.assertEqual(ca.sig_rd, '')
-        self.assertEqual(ca.sig_sd, 'data:image/png;base64,own')
+        self.assertEqual(ca.sig_rd, 'data:image/png;base64,rd')
+        self.assertEqual(ca.sig_sd, 'data:image/png;base64,sd')
 
 
 class TeamPickerNieDotyczyOptionTests(TestCase):
@@ -2893,7 +2931,7 @@ class Etap2AcceptanceRDOnlyTests(TestCase):
 
     def test_rd_can_complete_etap2(self):
         rd = _make_user('etap2rduser', 'RD')
-        ChecklistBefore.objects.create(production=self.prod, **_FULL_CHECKLIST_BEFORE_STATUS)
+        _create_full_checklist_before(self.prod)
         self.client.force_login(rd)
         # Wiersze należące do R&D (zero_sample/production_card) SĄ
         # edytowalne w jego formularzu - brak ich w POST zostałby
@@ -3177,7 +3215,7 @@ class Etap2AcceptancePPTests(TestCase):
 
     def test_pp_can_complete_etap2(self):
         pp = _make_user('etap2ppuser', 'PP')
-        ChecklistBefore.objects.create(production=self.prod, **_FULL_CHECKLIST_BEFORE_STATUS)
+        _create_full_checklist_before(self.prod)
         self.client.force_login(pp)
         # Wiersz należący do PP (machine_suitable) JEST edytowalny w jego
         # formularzu - brak go w POST zostałby zinterpretowany jako
@@ -3197,43 +3235,29 @@ class Etap2AcceptancePPTests(TestCase):
 
 
 class RDFullTeamAccessTests(TestCase):
-    """R&D może uzupełnić wszystkie role w zespole (sensoryka i pakowanie),
-    w tym Sprzedaż Lubeck w sensoryce."""
+    """"Jeden tablet" - wszystkie role w zespole (sensoryka i pakowanie, w tym
+    Sprzedaż Lubeck w sensoryce) są edytowalne przez każdego, niezależnie od
+    działu, bo cały zespół podpisuje się po kolei na tym samym urządzeniu."""
 
     def setUp(self):
         self.rd = _make_user('rdteamuser', 'RD')
         self.prod = FirstProduction.objects.create(sap_zlecenie='1', product_name='X', scope='full')
 
-    def test_rd_sensory_team_fields_not_disabled(self):
+    def test_sensory_team_fields_not_disabled_for_any_dept(self):
         from .forms import ChecklistAfterSensoryForm
-        form = ChecklistAfterSensoryForm(production=self.prod, user=self.rd)
-        for name in ('person_sd', 'person_qa', 'person_rd', 'person_te', 'person_ce', 'person_sl'):
-            self.assertFalse(form.fields[name].disabled)
-
-    def test_rd_packaging_team_fields_not_disabled(self):
-        from .forms import ChecklistAfterPackagingForm
-        form = ChecklistAfterPackagingForm(production=self.prod, user=self.rd)
-        for name in ('person_sd', 'person_pp', 'person_qa', 'person_ql', 'person_ce'):
-            self.assertFalse(form.fields[name].disabled)
-
-    def test_other_dept_sensory_team_fields_still_locked(self):
-        from .forms import ChecklistAfterSensoryForm
-        # SD jest specjalnym przypadkiem - zawsze może wybrać Sprzedaż Lubeck
-        # (patrz _lock_team_fields_to_department), więc do sprawdzenia, że
-        # blokada per-dział wciąż działa dla kogoś innego niż R&D, używamy QA.
         qa = _make_user('rdteamqauser', 'QA')
-        form = ChecklistAfterSensoryForm(production=self.prod, user=qa)
-        self.assertTrue(form.fields['person_rd'].disabled)
-        self.assertTrue(form.fields['person_sl'].disabled)
-        self.assertFalse(form.fields['person_qa'].disabled)
+        for user in (self.rd, qa):
+            form = ChecklistAfterSensoryForm(production=self.prod)
+            for name in ('person_sd', 'person_qa', 'person_rd', 'person_te', 'person_ce', 'person_sl'):
+                self.assertFalse(form.fields[name].disabled, f'{name} dla {user.username}')
 
-    def test_sd_can_still_pick_sl_without_being_rd(self):
-        from .forms import ChecklistAfterSensoryForm
-        sd = _make_user('rdteamsduser', 'SD')
-        form = ChecklistAfterSensoryForm(production=self.prod, user=sd)
-        self.assertFalse(form.fields['person_sl'].disabled)
-        self.assertFalse(form.fields['person_sd'].disabled)
-        self.assertTrue(form.fields['person_rd'].disabled)
+    def test_packaging_team_fields_not_disabled_for_any_dept(self):
+        from .forms import ChecklistAfterPackagingForm
+        qa = _make_user('rdteampackqauser', 'QA')
+        for user in (self.rd, qa):
+            form = ChecklistAfterPackagingForm(production=self.prod)
+            for name in ('person_sd', 'person_pp', 'person_qa', 'person_ql', 'person_ce'):
+                self.assertFalse(form.fields[name].disabled, f'{name} dla {user.username}')
 
     def test_rd_can_set_sl_via_sensory_view(self):
         sl = _make_user('rdteamsl', 'SL')
@@ -3762,3 +3786,143 @@ class ChecklistHeaderShowsBasicInfoTests(TestCase):
         resp = self.client.get(f'/{self.prod.pk}/etap2/pakowanie/')
         self.assertContains(resp, 'BMC')
         self.assertContains(resp, '2 zmiany')
+
+
+class DaneSapLockedOnEditTests(TestCase):
+    """Dane SAP (Zlecenie, Nr materiału, Nazwa produktu) są niezmienne po
+    utworzeniu produkcji - zablokowane w edycji bez wyjątku, także dla
+    admina."""
+
+    def setUp(self):
+        self.admin = User.objects.create_user(username='sapadmin', password='x', is_staff=True)
+        self.prod = FirstProduction.objects.create(
+            sap_zlecenie='111', sap_material='222', product_name='Original', scope='full')
+        self.client.force_login(self.admin)
+
+    def test_fields_disabled_for_admin_on_edit(self):
+        resp = self.client.get(f'/{self.prod.pk}/edytuj/')
+        for field_name in ('sap_zlecenie', 'sap_material', 'product_name'):
+            self.assertTrue(resp.context['form'].fields[field_name].disabled)
+
+    def test_fields_not_disabled_on_create(self):
+        from .forms import FirstProductionForm
+        form = FirstProductionForm(user=self.admin)
+        for field_name in ('sap_zlecenie', 'sap_material', 'product_name'):
+            self.assertFalse(form.fields[field_name].disabled)
+
+    def test_posting_new_values_is_ignored(self):
+        self.client.post(f'/{self.prod.pk}/edytuj/', {
+            'sap_zlecenie': '999', 'sap_material': '888', 'product_name': 'Changed',
+            'scope': 'full', 'acceptor': '',
+        })
+        self.prod.refresh_from_db()
+        self.assertEqual(self.prod.sap_zlecenie, '111')
+        self.assertEqual(self.prod.sap_material, '222')
+        self.assertEqual(self.prod.product_name, 'Original')
+
+
+class EtykietaUmkSapRenameTests(TestCase):
+    """"Etykieta UMK" zamienia się miejscem z "Etykietą na karton zbiorczy" i
+    dostaje nową nazwę "Etykieta UMK - SAP" (checklista przed produkcją i
+    PDF Etapu I)."""
+
+    def setUp(self):
+        self.sd = _make_user('etykietasd', 'SD')
+        self.client.force_login(self.sd)
+        self.prod = FirstProduction.objects.create(sap_zlecenie='1', product_name='X', scope='full')
+
+    def test_checklist_before_shows_renamed_row(self):
+        resp = self.client.get(f'/{self.prod.pk}/etap1/')
+        self.assertContains(resp, 'Etykieta UMK - SAP')
+        self.assertContains(resp, 'Etykieta na karton zbiorczy')
+
+    def test_pdf_etap1_shows_renamed_label(self):
+        # PDF finalny to skompresowany binarny strumień (WeasyPrint) - zwykły
+        # tekst w nim nie występuje, więc renderujemy wprost szablon (patrz
+        # test_pdf_etap1_shows_split_nadzor).
+        from django.template.loader import render_to_string
+        cb = getattr(self.prod, 'checklist_before', None)
+        html = render_to_string('productions/pdf/etap1.html', {'production': self.prod, 'cb': cb})
+        self.assertIn('Etykieta UMK - SAP', html)
+
+
+class PackagingGateAndCorrectionTests(TestCase):
+    """Checklista pakowania (Etap III): dwie nadrzędne pozycje (zgodność z
+    próbką wzorcową / z protokołem analizy) muszą być "Tak", zanim reszta
+    listy w ogóle się pokaże - w przeciwnym razie można skierować do korekty
+    (rejestr PackagingCorrection), a po naprawieniu oznaczyć jako wykonaną
+    (mail do zespołu)."""
+
+    def setUp(self):
+        self.user = _make_user('gateuser', 'PP')
+        self.client.force_login(self.user)
+        self.prod = FirstProduction.objects.create(sap_zlecenie='1', product_name='X', scope='full')
+        self.client.get(f'/{self.prod.pk}/etap2/pakowanie/')
+        self.prod.refresh_from_db()
+
+    def _items(self):
+        return self.prod.checklist_after.packaging_items.all()
+
+    def _post(self, status_by_item, extra=None):
+        items = self._items()
+        data = {
+            'packaging-TOTAL_FORMS': str(items.count()),
+            'packaging-INITIAL_FORMS': str(items.count()),
+            **{f'packaging-{i}-id': str(pi.pk) for i, pi in enumerate(items)},
+        }
+        for i, pi in enumerate(items):
+            status = status_by_item.get(pi.item)
+            if status:
+                data[f'packaging-{i}-status'] = status
+        data.update(extra or {})
+        return self.client.post(f'/{self.prod.pk}/etap2/pakowanie/', data)
+
+    def test_rest_of_list_hidden_until_gate_items_are_tak(self):
+        resp = self.client.get(f'/{self.prod.pk}/etap2/pakowanie/')
+        self.assertFalse(resp.context['gate_ok'])
+        self.assertContains(resp, 'Reszta checklisty pojawi się dopiero')
+        self.assertNotContains(resp, '<th>Korekta</th>')
+
+    def test_rest_of_list_shown_once_gate_items_are_tak(self):
+        self._post({'zgodny_wzorcowa': 'tak', 'zgodny_protokol': 'tak'}, {'save': '1'})
+        resp = self.client.get(f'/{self.prod.pk}/etap2/pakowanie/')
+        self.assertTrue(resp.context['gate_ok'])
+        self.assertContains(resp, '<th>Korekta</th>')
+
+    def test_complete_blocked_while_gate_items_not_tak(self):
+        resp = self._post(
+            {'zgodny_wzorcowa': 'tak', 'zgodny_protokol': 'nie'},
+            {'complete': '1', **_formset_status_fields('packaging', self._items())},
+        )
+        self.assertEqual(resp.status_code, 302)
+        self.prod.refresh_from_db()
+        self.assertIsNone(self.prod.checklist_after.completed_at)
+
+    def test_send_to_correction_creates_registry_entry(self):
+        self._post({'zgodny_wzorcowa': 'nie', 'zgodny_protokol': 'tak'}, {'send_to_correction': '1'})
+        self.prod.refresh_from_db()
+        corrections = self.prod.checklist_after.packaging_corrections.all()
+        self.assertEqual(corrections.count(), 1)
+        self.assertIsNone(corrections.first().resolved_at)
+
+    def test_send_to_correction_refused_when_gate_already_ok(self):
+        self._post({'zgodny_wzorcowa': 'tak', 'zgodny_protokol': 'tak'}, {'send_to_correction': '1'})
+        self.prod.refresh_from_db()
+        self.assertEqual(self.prod.checklist_after.packaging_corrections.count(), 0)
+
+    def test_resolve_correction_sends_email_and_marks_resolved(self):
+        self._post({'zgodny_wzorcowa': 'nie', 'zgodny_protokol': 'nie'}, {'send_to_correction': '1'})
+        self.prod.refresh_from_db()
+        correction = self.prod.checklist_after.packaging_corrections.get()
+        self.client.post(f'/{self.prod.pk}/etap2/pakowanie/', {'resolve_correction': str(correction.pk)})
+        correction.refresh_from_db()
+        self.assertIsNotNone(correction.resolved_at)
+        self.assertEqual(correction.resolved_by, self.user)
+        self.assertTrue(
+            EmailLog.objects.filter(production=self.prod, subject__icontains='Korekta wykonana').exists()
+        )
+
+    def test_registry_shows_up_on_page(self):
+        self._post({'zgodny_wzorcowa': 'nie', 'zgodny_protokol': 'tak'}, {'send_to_correction': '1'})
+        resp = self.client.get(f'/{self.prod.pk}/etap2/pakowanie/')
+        self.assertContains(resp, 'Rejestr uwag')
