@@ -139,6 +139,13 @@
   {% csrf_token %}
   {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
   {{ packaging_fs.management_form }}
+  <!-- Pole "id" każdej pozycji musi być wysłane zawsze, niezależnie od tego,
+       czy jej wiersz jest akurat widoczny (patrz gate_item_keys niżej) -
+       formset deklaruje w management_form liczbę WSZYSTKICH pozycji, więc
+       brak "id" choćby jednej (bo jej wiersz jest ukryty przed uzupełnieniem
+       bramki) unieważnia cały formset i zapis/"Skieruj do korekty" nic nie
+       robi. -->
+  {% for f in packaging_fs %}{{ f.id }}{% endfor %}
 
   {% if packaging_locked %}
   <div class="alert alert-secondary py-2 small mb-3">
@@ -178,7 +185,6 @@
               <tbody>
                 {% for f in packaging_fs %}
                   {% if f.instance.item in gate_item_keys %}
-                  {{ f.id }}
                   <tr>
                     <td class="fw-semibold">{{ f.instance.get_item_display }}</td>
                     <td>{% include "productions/_status_radio.html" with field=f.status %}</td>
@@ -218,7 +224,6 @@
               <tbody>
                 {% for f in packaging_fs %}
                   {% if f.instance.item not in gate_item_keys %}
-                  {{ f.id }}
                   <tr>
                     <td class="fw-semibold">{{ f.instance.get_item_display }}</td>
                     <td>{% include "productions/_status_radio.html" with field=f.status %}</td>
