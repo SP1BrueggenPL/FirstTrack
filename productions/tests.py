@@ -3877,6 +3877,18 @@ class PackagingGateAndCorrectionTests(TestCase):
         data.update(extra or {})
         return self.client.post(f'/{self.prod.pk}/etap2/pakowanie/', data)
 
+    def test_hidden_id_field_rendered_for_every_item_even_when_row_hidden(self):
+        # Regresja: wiersze pozycji spoza bramki są ukrywane w szablonie, ale
+        # ich ukryte pole "id" formsetu MUSI być wysyłane zawsze - inaczej
+        # Django uznaje cały formset za niepoprawny (deklarowana w management
+        #_form liczba formularzy się nie zgadza z tym, co faktycznie przyszło),
+        # więc zapis/"Skieruj do korekty" nic nie robi (strona 200, bez zmian).
+        import re
+        resp = self.client.get(f'/{self.prod.pk}/etap2/pakowanie/')
+        self.assertFalse(resp.context['gate_ok'])
+        ids_in_html = set(re.findall(r'name="packaging-(\d+)-id"', resp.content.decode()))
+        self.assertEqual(len(ids_in_html), self._items().count())
+
     def test_rest_of_list_hidden_until_gate_items_are_tak(self):
         resp = self.client.get(f'/{self.prod.pk}/etap2/pakowanie/')
         self.assertFalse(resp.context['gate_ok'])
