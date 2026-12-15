@@ -57,15 +57,17 @@
               {% if c.resolved_at %}
                 <span class="badge bg-success">Wykonana</span><br>
                 <span class="text-muted">{{ c.resolved_at|date:"d.m.Y H:i" }} - {{ c.resolved_by.get_full_name|default:c.resolved_by.username }}</span>
+                <div style="white-space:pre-line">{{ c.resolution_note }}</div>
               {% else %}
                 <span class="badge bg-warning text-dark">Otwarta</span>
               {% endif %}
             </td>
             <td>
               {% if not c.resolved_at %}
-              <form method="post" action="{% url 'checklist_after_packaging' production.pk %}">
+              <form method="post" action="{% url 'checklist_after_packaging' production.pk %}" class="d-flex flex-column gap-1" style="min-width:220px">
                 {% csrf_token %}
                 {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
+                <textarea name="resolution_note" class="form-control form-control-sm" rows="2" placeholder="Co zostało zrobione?" required></textarea>
                 <button type="submit" name="resolve_correction" value="{{ c.pk }}" class="btn btn-outline-success btn-sm">
                   <i class="bi bi-check2 me-1"></i>Korekta wykonana
                 </button>

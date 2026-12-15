@@ -28,50 +28,112 @@
 </div>
 {% endif %}
 
+<!-- Rejestr uwag (korekt) tej produkcji - każde skierowanie do korekty
+     (patrz niżej) to nowy wpis; "Korekta wykonana" (z opisem, co zostało
+     zrobione) zamyka go i wysyła mail do zespołu. Jeśli problem wróci,
+     proces się powtarza (nowy wpis) - ten sam zamysł co w pakowaniu, patrz
+     checklist_after_packaging.html. -->
+{% if corrections %}
+<div class="card mb-3 border-warning">
+  <div class="card-header"><i class="bi bi-journal-text me-2"></i>Rejestr uwag (korekty sensoryczne)</div>
+  <div class="card-body p-0">
+    <div class="table-responsive">
+      <table class="table table-sm mb-0">
+        <thead class="table-light">
+          <tr>
+            <th>Zgłoszono</th>
+            <th>Uwagi</th>
+            <th>Status</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for c in corrections %}
+          <tr>
+            <td class="text-nowrap small">
+              {{ c.created_at|date:"d.m.Y H:i" }}<br>
+              <span class="text-muted">{{ c.created_by.get_full_name|default:c.created_by.username }}</span>
+            </td>
+            <td class="small" style="white-space:pre-line">{{ c.note }}</td>
+            <td class="small">
+              {% if c.resolved_at %}
+                <span class="badge bg-success">Wykonana</span><br>
+                <span class="text-muted">{{ c.resolved_at|date:"d.m.Y H:i" }} - {{ c.resolved_by.get_full_name|default:c.resolved_by.username }}</span>
+                <div style="white-space:pre-line">{{ c.resolution_note }}</div>
+              {% else %}
+                <span class="badge bg-warning text-dark">Otwarta</span>
+              {% endif %}
+            </td>
+            <td>
+              {% if not c.resolved_at %}
+              <form method="post" action="{% url 'checklist_after_sensory' production.pk %}" class="d-flex flex-column gap-1" style="min-width:220px">
+                {% csrf_token %}
+                <textarea name="resolution_note" class="form-control form-control-sm" rows="2" placeholder="Co zostało zrobione?" required></textarea>
+                <button type="submit" name="resolve_correction" value="{{ c.pk }}" class="btn btn-outline-success btn-sm">
+                  <i class="bi bi-check2 me-1"></i>Korekta wykonana
+                </button>
+              </form>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endif %}
+
 {% if production.is_sensory_only %}
 <!-- Powiązanie z pakowaniem: ta produkcja to tylko sensoryka, pakowanie
-     realizuje odrębne, powiązane po numerze zlecenia SAP zlecenie. -->
-<div class="card mb-3 {% if production.linked_production %}border-info{% else %}border-warning{% endif %}">
+     realizuje odrębne, powiązane po numerze zlecenia SAP zlecenie(a) - jedna
+     sensoryka może mieć ich wiele (patrz linked_packaging_set w models.py). -->
+<div class="card mb-3 {% if production.linked_packaging_set.all %}border-info{% else %}border-warning{% endif %}">
   <div class="card-header d-flex justify-content-between align-items-center">
-    <span><i class="bi bi-box-seam me-2"></i>Pakowanie (powiązane zlecenie)</span>
-    {% if production.linked_production %}<span class="badge bg-info">Powiązano</span>{% else %}<span class="badge bg-warning text-dark">Brak powiązania</span>{% endif %}
+    <span><i class="bi bi-box-seam me-2"></i>Pakowanie (powiązane zlecenia)</span>
+    {% if production.linked_packaging_set.all %}<span class="badge bg-info">Powiązano ({{ production.linked_packaging_set.all|length }})</span>{% else %}<span class="badge bg-warning text-dark">Brak powiązania</span>{% endif %}
   </div>
   <div class="card-body small">
-    {% if production.linked_production %}
-      <p class="mb-2">
-        Checklista pakowania jest prowadzona w powiązanym zleceniu
-        <a href="{% url 'checklist_after_packaging' production.linked_production.pk %}" class="fw-semibold">
-          {{ production.linked_production.product_name }} (zlecenie {{ production.linked_production.sap_zlecenie|default:"–" }})
-        </a>.
-        Powiązano po numerze zlecenia SAP
-        {% if production.linked_by %}przez {{ production.linked_by.get_full_name }}{% endif %}
-        {% if production.linked_at %}· {{ production.linked_at|date:"d.m.Y H:i" }}{% endif %}.
-      </p>
-      <form method="post" action="{% url 'unlink_production' production.pk %}"
-            onsubmit="return confirm('Usunąć powiązanie z pakowaniem?')">
-        {% csrf_token %}
-        <button type="submit" class="btn btn-outline-danger btn-sm">
-          <i class="bi bi-link-45deg me-1"></i>Usuń powiązanie
-        </button>
-      </form>
+    {% if production.linked_packaging_set.all %}
+      <ul class="list-unstyled mb-3">
+        {% for pkg in production.linked_packaging_set.all %}
+        <li class="mb-2 {% if not forloop.last %}border-bottom pb-2{% endif %}">
+          Checklista pakowania jest prowadzona w powiązanym zleceniu
+          <a href="{% url 'checklist_after_packaging' pkg.pk %}" class="fw-semibold">
+            {{ pkg.product_name }} (zlecenie {{ pkg.sap_zlecenie|default:"–" }})
+          </a>.
+          Powiązano po numerze zlecenia SAP
+          {% if pkg.linked_by %}przez {{ pkg.linked_by.get_full_name }}{% endif %}
+          {% if pkg.linked_at %}· {{ pkg.linked_at|date:"d.m.Y H:i" }}{% endif %}.
+          <form method="post" action="{% url 'unlink_production' pkg.pk %}" class="d-inline"
+                onsubmit="return confirm('Usunąć powiązanie z pakowaniem {{ pkg.product_name }}?')">
+            {% csrf_token %}
+            <button type="submit" class="btn btn-outline-danger btn-sm ms-1">
+              <i class="bi bi-link-45deg me-1"></i>Usuń powiązanie
+            </button>
+          </form>
+        </li>
+        {% endfor %}
+      </ul>
     {% else %}
       <p class="text-muted mb-2">
         Ta produkcja nie ma jeszcze powiązanego zlecenia pakowania. Wyszukaj zlecenie
         „tylko pakowanie" po numerze SAP i powiąż je - jego checklista pakowania
         będzie miała dostęp do tej checklisty sensorycznej (i odwrotnie).
       </p>
-      {% if link_form %}
-      <form method="post" action="{% url 'link_packaging_production' production.pk %}" class="d-flex gap-2 align-items-start flex-wrap">
-        {% csrf_token %}
-        <div style="min-width:280px">{{ link_form.packaging_production }}</div>
-        <button type="submit" class="btn btn-success btn-sm">
-          <i class="bi bi-plus-lg me-1"></i>Dodaj pakownię
-        </button>
-      </form>
-      {% if link_form.packaging_production.field.queryset.count == 0 %}
-      <div class="text-muted small mt-2">Brak dostępnych, niepowiązanych zleceń „tylko pakowanie".</div>
-      {% endif %}
-      {% endif %}
+    {% endif %}
+    {% if link_form %}
+    <p class="text-muted mb-1">Dodaj kolejne powiązane zlecenie pakowania (jedna sensoryka może mieć ich wiele):</p>
+    <form method="post" action="{% url 'link_packaging_production' production.pk %}" class="d-flex gap-2 align-items-start flex-wrap">
+      {% csrf_token %}
+      <div style="min-width:280px">{{ link_form.packaging_production }}</div>
+      <button type="submit" class="btn btn-success btn-sm">
+        <i class="bi bi-plus-lg me-1"></i>Dodaj pakownię
+      </button>
+    </form>
+    {% if link_form.packaging_production.field.queryset.count == 0 %}
+    <div class="text-muted small mt-2">Brak dostępnych, niepowiązanych zleceń „tylko pakowanie".</div>
+    {% endif %}
     {% endif %}
   </div>
 </div>
@@ -191,7 +253,7 @@
             </div>
             <div class="form-check">
               {{ form.comparison_reference }}
-              <label class="form-check-label" for="{{ form.comparison_reference.id_for_label }}">Wzorcowa</label>
+              <label class="form-check-label" for="{{ form.comparison_reference.id_for_label }}">Z testów produkcyjnych</label>
             </div>
           </div>
         </div>
@@ -311,7 +373,17 @@
     <button type="submit" name="save" class="btn btn-outline-primary">
       <i class="bi bi-floppy me-1"></i>Zapisz roboczo
     </button>
-    {% if can_accept_stage %}
+    {% if not gate_ok %}
+    <button type="submit" name="send_to_correction" class="btn btn-warning">
+      <i class="bi bi-arrow-repeat me-1"></i>Skieruj do korekty
+    </button>
+    {% endif %}
+    {% if not gate_ok %}
+    <span class="btn btn-primary disabled" title="Zatwierdzenie jest możliwe dopiero po poprawieniu parametrów oznaczonych „Nie" (albo skierowaniu produkcji do korekty)">
+      <i class="bi bi-lock me-1"></i>
+      {% if production.is_sensory_only %}Zatwierdź sensorykę{% else %}Dalej: Pakowanie{% endif %}
+    </span>
+    {% elif can_accept_stage %}
     <button type="submit" name="next" class="btn btn-primary">
       {% if production.is_sensory_only %}
         Zatwierdź sensorykę <i class="bi bi-check2-circle ms-1"></i>

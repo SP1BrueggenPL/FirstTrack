@@ -11,7 +11,7 @@ from django.test import TestCase, override_settings
 
 from .models import (
     ChecklistBefore, EmailLog, EmailSettings, FirstProduction, UserProfile,
-    PackagingItem, ProductionPhoto,
+    PackagingItem, ProductionPhoto, SensoryParam, SensoryCorrection,
 )
 
 _1PX_PNG = base64.b64decode(
@@ -168,8 +168,12 @@ class ScopeRoutingAndLinkingTests(TestCase):
         self.assertEqual(resp.status_code, 302)
         self.sensory.refresh_from_db()
         self.packaging.refresh_from_db()
-        self.assertEqual(self.sensory.linked_production_id, self.packaging.pk)
+        # Kierunek jest asymetryczny (patrz FirstProduction.linked_production) -
+        # tylko pakowanie zapisuje pole u siebie, sensoryka widzi je przez
+        # odwrotną relację linked_packaging_set (żeby móc mieć ich wiele).
+        self.assertIsNone(self.sensory.linked_production_id)
         self.assertEqual(self.packaging.linked_production_id, self.sensory.pk)
+        self.assertIn(self.packaging, self.sensory.linked_packaging_set.all())
 
         resp = self.client.get(f'/{self.packaging.pk}/etap2/pakowanie/')
         self.assertContains(resp, 'Sensoryka')
@@ -322,7 +326,10 @@ class LinkedProductionCorrectionSyncTests(TestCase):
         self.assertTrue(resp.context['etap2_ready'])
         self.assertContains(resp, 'Akceptacja SD &amp; Zwolnienie')
 
-    def test_release_from_sensory_also_releases_linked_packaging(self):
+    def test_release_from_sensory_does_not_release_linked_packaging(self):
+        # Każde powiązane pakowanie jest teraz zwalniane niezależnie (jedna
+        # sensoryka może mieć ich wiele - patrz linked_packaging_set) -
+        # zwolnienie sensoryki nie zwalnia już automatycznie żadnego z nich.
         resp = self.client.post(f'/{self.sensory.pk}/etap3/', {
             'decision': 'accept',
             'acceptance_signature': '',
@@ -331,8 +338,22 @@ class LinkedProductionCorrectionSyncTests(TestCase):
         self.sensory.refresh_from_db()
         self.packaging.refresh_from_db()
         self.assertEqual(self.sensory.status, 'zwolniona')
+        self.assertEqual(self.packaging.status, 'etap2')
+        self.assertFalse(self.packaging.checklist_after.final_acceptance)
+
+    def test_release_from_packaging_still_releases_linked_sensory(self):
+        # Kierunek pakowanie → sensoryka jest wciąż 1:1 (linked_production
+        # żyje po stronie pakowania) i wciąż zwalnia razem, jak dotychczas.
+        resp = self.client.post(f'/{self.packaging.pk}/etap3/', {
+            'decision': 'accept',
+            'acceptance_signature': '',
+        })
+        self.assertEqual(resp.status_code, 302)
+        self.sensory.refresh_from_db()
+        self.packaging.refresh_from_db()
         self.assertEqual(self.packaging.status, 'zwolniona')
-        self.assertTrue(self.packaging.checklist_after.final_acceptance)
+        self.assertEqual(self.sensory.status, 'zwolniona')
+        self.assertTrue(self.sensory.checklist_after.final_acceptance)
 
 
 class LinkedEtap3GatingTests(TestCase):
@@ -1312,11 +1333,15 @@ class ProductionEditLinkingTests(TestCase):
         self.assertIsNotNone(resp.context['link_form'])
         self.assertContains(resp, 'Dodaj pakownię')
 
-    def test_edit_page_has_no_link_form_when_already_linked(self):
-        self.sensory.linked_production = self.packaging
-        self.sensory.save(update_fields=['linked_production'])
+    def test_edit_page_still_has_link_form_when_already_linked(self):
+        # Jedna sensoryka może mieć wiele powiązanych pakowań (patrz
+        # linked_packaging_set) - formularz dodawania kolejnego zostaje
+        # widoczny, nawet gdy jedno powiązanie już istnieje.
+        self.packaging.linked_production = self.sensory
+        self.packaging.save(update_fields=['linked_production'])
         resp = self.client.get(f'/{self.sensory.pk}/edytuj/')
-        self.assertIsNone(resp.context['link_form'])
+        self.assertIsNotNone(resp.context['link_form'])
+        self.assertContains(resp, 'Dodaj pakownię')
 
     def test_edit_page_has_no_link_form_for_full_scope(self):
         full = FirstProduction.objects.create(
@@ -1331,8 +1356,8 @@ class ProductionEditLinkingTests(TestCase):
             'next': edit_url,
         })
         self.assertRedirects(resp, edit_url)
-        self.sensory.refresh_from_db()
-        self.assertEqual(self.sensory.linked_production_id, self.packaging.pk)
+        self.packaging.refresh_from_db()
+        self.assertEqual(self.packaging.linked_production_id, self.sensory.pk)
 
     def test_unlink_from_edit_page_redirects_back_to_edit(self):
         self.sensory.linked_production = self.packaging
@@ -3926,15 +3951,350 @@ class PackagingGateAndCorrectionTests(TestCase):
         self._post({'zgodny_wzorcowa': 'nie', 'zgodny_protokol': 'nie'}, {'send_to_correction': '1'})
         self.prod.refresh_from_db()
         correction = self.prod.checklist_after.packaging_corrections.get()
-        self.client.post(f'/{self.prod.pk}/etap2/pakowanie/', {'resolve_correction': str(correction.pk)})
+        self.client.post(f'/{self.prod.pk}/etap2/pakowanie/', {
+            'resolve_correction': str(correction.pk), 'resolution_note': 'Wymieniono etykietę.',
+        })
         correction.refresh_from_db()
         self.assertIsNotNone(correction.resolved_at)
         self.assertEqual(correction.resolved_by, self.user)
+        self.assertEqual(correction.resolution_note, 'Wymieniono etykietę.')
         self.assertTrue(
             EmailLog.objects.filter(production=self.prod, subject__icontains='Korekta wykonana').exists()
         )
+
+    def test_resolve_correction_requires_resolution_note(self):
+        self._post({'zgodny_wzorcowa': 'nie', 'zgodny_protokol': 'tak'}, {'send_to_correction': '1'})
+        self.prod.refresh_from_db()
+        correction = self.prod.checklist_after.packaging_corrections.get()
+        self.client.post(f'/{self.prod.pk}/etap2/pakowanie/', {'resolve_correction': str(correction.pk)})
+        correction.refresh_from_db()
+        self.assertIsNone(correction.resolved_at)
 
     def test_registry_shows_up_on_page(self):
         self._post({'zgodny_wzorcowa': 'nie', 'zgodny_protokol': 'tak'}, {'send_to_correction': '1'})
         resp = self.client.get(f'/{self.prod.pk}/etap2/pakowanie/')
         self.assertContains(resp, 'Rejestr uwag')
+
+
+class SensoryGateAndCorrectionTests(TestCase):
+    """Checklista sensoryczna (Etap III): żaden z 7 parametrów (patrz
+    SensoryParam.PARAM_CHOICES) nie może być "Nie", żeby zatwierdzić -
+    w przeciwnym razie można skierować do korekty (jeden wspólny przycisk,
+    jeden wpis w rejestrze SensoryCorrection zbierający uwagi ze wszystkich
+    pozycji na "nie"), a po naprawieniu oznaczyć jako wykonaną (z opisem,
+    co zostało zrobione) - mail do zespołu. "Nie dotyczy" nie blokuje."""
+
+    def setUp(self):
+        self.user = _make_user('sensgateuser', 'RD')
+        self.client.force_login(self.user)
+        self.prod = FirstProduction.objects.create(sap_zlecenie='1', product_name='X', scope='full')
+        self.client.get(f'/{self.prod.pk}/etap2/sensoryczne/')
+        self.prod.refresh_from_db()
+
+    def _params(self):
+        return self.prod.checklist_after.sensory_params.all()
+
+    def _post(self, status_by_param, extra=None):
+        params = self._params()
+        data = {
+            'production_date': '2026-08-10',
+            'sensory-TOTAL_FORMS': str(params.count()),
+            'sensory-INITIAL_FORMS': str(params.count()),
+            **{f'sensory-{i}-id': str(sp.pk) for i, sp in enumerate(params)},
+        }
+        for i, sp in enumerate(params):
+            status = status_by_param.get(sp.param)
+            if status:
+                data[f'sensory-{i}-status'] = status
+        data.update(extra or {})
+        return self.client.post(f'/{self.prod.pk}/etap2/sensoryczne/', data)
+
+    def _all_tak(self):
+        return {key: 'tak' for key, _ in SensoryParam.PARAM_CHOICES}
+
+    def test_next_blocked_when_any_param_is_nie(self):
+        statuses = self._all_tak()
+        statuses['smak'] = 'nie'
+        resp = self._post(statuses, {'next': '1'})
+        self.assertEqual(resp.status_code, 302)
+        self.prod.refresh_from_db()
+        self.assertIsNone(self.prod.checklist_after.sensory_completed_at)
+
+    def test_next_allowed_when_nd_present(self):
+        statuses = self._all_tak()
+        statuses['wilgotnosc'] = 'nd'
+        resp = self._post(statuses, {'next': '1'})
+        self.assertEqual(resp.status_code, 302)
+        self.prod.refresh_from_db()
+        self.assertIsNotNone(self.prod.checklist_after.sensory_completed_at)
+
+    def test_send_to_correction_creates_single_registry_entry_for_all_nie_rows(self):
+        statuses = self._all_tak()
+        statuses['smak'] = 'nie'
+        statuses['zapach'] = 'nie'
+        self._post(statuses, {'send_to_correction': '1'})
+        self.prod.refresh_from_db()
+        corrections = self.prod.checklist_after.sensory_corrections.all()
+        self.assertEqual(corrections.count(), 1)
+        note = corrections.first().note
+        self.assertIn('Smak', note)
+        self.assertIn('Zapach', note)
+        self.assertNotIn('Kolor', note)
+
+    def test_send_to_correction_refused_when_gate_already_ok(self):
+        self._post(self._all_tak(), {'send_to_correction': '1'})
+        self.prod.refresh_from_db()
+        self.assertEqual(self.prod.checklist_after.sensory_corrections.count(), 0)
+
+    def test_resolve_correction_requires_resolution_note(self):
+        statuses = self._all_tak()
+        statuses['smak'] = 'nie'
+        self._post(statuses, {'send_to_correction': '1'})
+        self.prod.refresh_from_db()
+        correction = self.prod.checklist_after.sensory_corrections.get()
+        self.client.post(f'/{self.prod.pk}/etap2/sensoryczne/', {'resolve_correction': str(correction.pk)})
+        correction.refresh_from_db()
+        self.assertIsNone(correction.resolved_at)
+
+    def test_resolve_correction_sends_email_and_marks_resolved(self):
+        statuses = self._all_tak()
+        statuses['smak'] = 'nie'
+        self._post(statuses, {'send_to_correction': '1'})
+        self.prod.refresh_from_db()
+        correction = self.prod.checklist_after.sensory_corrections.get()
+        self.client.post(f'/{self.prod.pk}/etap2/sensoryczne/', {
+            'resolve_correction': str(correction.pk), 'resolution_note': 'Poprawiono recepturę.',
+        })
+        correction.refresh_from_db()
+        self.assertIsNotNone(correction.resolved_at)
+        self.assertEqual(correction.resolved_by, self.user)
+        self.assertEqual(correction.resolution_note, 'Poprawiono recepturę.')
+        self.assertTrue(
+            EmailLog.objects.filter(production=self.prod, subject__icontains='Korekta wykonana').exists()
+        )
+
+    def test_registry_shows_up_on_page(self):
+        statuses = self._all_tak()
+        statuses['smak'] = 'nie'
+        self._post(statuses, {'send_to_correction': '1'})
+        resp = self.client.get(f'/{self.prod.pk}/etap2/sensoryczne/')
+        self.assertContains(resp, 'Rejestr uwag')
+
+
+class ChecklistBeforeProgressDisplayTests(TestCase):
+    """Panel szczegółów produkcji pokazuje postęp checklisty przed produkcją
+    jako "X/Y zatwierdzonych" (X = pozycje z jakąkolwiek odpowiedzią Tak/Nie/
+    Nie dotyczy, Y = wszystkie pozycje w tym linia pakująca) zamiast
+    pojedynczych wartości pól."""
+
+    def setUp(self):
+        self.sc = _make_user('progresssc', 'SC')
+        self.client.force_login(self.sc)
+        self.prod = FirstProduction.objects.create(sap_zlecenie='1', product_name='X', scope='full')
+
+    def test_no_checklist_shows_nothing_filled(self):
+        resp = self.client.get(f'/{self.prod.pk}/')
+        self.assertContains(resp, 'Checklista nie została jeszcze wypełniona')
+
+    def test_partial_checklist_shows_fraction(self):
+        from .views import CHECKLIST_BEFORE_STATUS_FIELDS
+        cb = ChecklistBefore.objects.create(production=self.prod, order_updated_status='tak')
+        resp = self.client.get(f'/{self.prod.pk}/')
+        total = len(CHECKLIST_BEFORE_STATUS_FIELDS) + 1
+        self.assertContains(resp, f'1/{total}')
+
+    def test_fully_filled_checklist_shows_full_fraction(self):
+        from .views import CHECKLIST_BEFORE_STATUS_FIELDS
+        _create_full_checklist_before(self.prod)
+        resp = self.client.get(f'/{self.prod.pk}/')
+        total = len(CHECKLIST_BEFORE_STATUS_FIELDS) + 1
+        self.assertContains(resp, f'{total}/{total}')
+
+
+class MultiplePackagingLinksTests(TestCase):
+    """Jedna sensoryka może mieć wiele powiązanych pakowań (patrz
+    FirstProduction.linked_packaging_set) - każde pakowanie dalej wskazuje
+    dokładnie jedną sensorykę."""
+
+    def setUp(self):
+        self.sd = _make_user('multilinksd', 'SD')
+        self.client.force_login(self.sd)
+        self.sensory = FirstProduction.objects.create(
+            sap_zlecenie='S1', product_name='Sensory', scope='sensory', acceptor=self.sd)
+        self.pack1 = FirstProduction.objects.create(
+            sap_zlecenie='P1', product_name='Pack1', scope='packaging', acceptor=self.sd)
+        self.pack2 = FirstProduction.objects.create(
+            sap_zlecenie='P2', product_name='Pack2', scope='packaging', acceptor=self.sd)
+        self.client.get(f'/{self.sensory.pk}/etap2/sensoryczne/')
+
+    def _link(self, packaging):
+        return self.client.post(f'/{self.sensory.pk}/etap2/powiaz-pakowanie/',
+                                 {'packaging_production': packaging.pk})
+
+    def test_can_link_two_packaging_productions(self):
+        self._link(self.pack1)
+        self._link(self.pack2)
+        self.sensory.refresh_from_db()
+        linked = set(self.sensory.linked_packaging_set.values_list('pk', flat=True))
+        self.assertEqual(linked, {self.pack1.pk, self.pack2.pk})
+
+    def test_link_form_still_available_after_first_link(self):
+        self._link(self.pack1)
+        resp = self.client.get(f'/{self.sensory.pk}/etap2/sensoryczne/')
+        self.assertIsNotNone(resp.context['link_form'])
+        self.assertContains(resp, 'Dodaj pakownię')
+
+    def test_sensory_page_lists_both_linked_packagings(self):
+        self._link(self.pack1)
+        self._link(self.pack2)
+        resp = self.client.get(f'/{self.sensory.pk}/etap2/sensoryczne/')
+        self.assertContains(resp, 'Pack1')
+        self.assertContains(resp, 'Pack2')
+
+    def test_etap2_ready_requires_all_linked_packagings_done(self):
+        from .views import _etap2_fully_done
+        self._link(self.pack1)
+        self._link(self.pack2)
+        self.sensory.refresh_from_db()
+        sensory_params = self.sensory.checklist_after.sensory_params.all()
+        self.client.post(f'/{self.sensory.pk}/etap2/sensoryczne/', {
+            'production_date': '2026-08-10',
+            'sensory-TOTAL_FORMS': str(sensory_params.count()),
+            'sensory-INITIAL_FORMS': str(sensory_params.count()),
+            **{f'sensory-{i}-id': str(sp.pk) for i, sp in enumerate(sensory_params)},
+            **_formset_status_fields('sensory', sensory_params),
+            'next': '1',
+        })
+        self.sensory.refresh_from_db()
+        self.assertFalse(_etap2_fully_done(self.sensory))
+
+        for pack in (self.pack1, self.pack2):
+            self.client.get(f'/{pack.pk}/etap2/pakowanie/')
+            pack.refresh_from_db()
+            items = pack.checklist_after.packaging_items.all()
+            _mark_packaging_na(pack)
+            self.client.post(f'/{pack.pk}/etap2/pakowanie/', {
+                'packaging-TOTAL_FORMS': str(items.count()),
+                'packaging-INITIAL_FORMS': str(items.count()),
+                **{f'packaging-{i}-id': str(pi.pk) for i, pi in enumerate(items)},
+                **_formset_status_fields('packaging', items),
+                **_PACKAGING_ALL_NA,
+                'complete': '1',
+            })
+            self.sensory.refresh_from_db()
+            if pack.pk == self.pack1.pk:
+                self.assertFalse(_etap2_fully_done(self.sensory))
+
+        self.sensory.refresh_from_db()
+        self.assertTrue(_etap2_fully_done(self.sensory))
+
+    def test_release_from_sensory_does_not_release_any_linked_packaging(self):
+        self._link(self.pack1)
+        self._link(self.pack2)
+        self.sensory.refresh_from_db()
+        sensory_params = self.sensory.checklist_after.sensory_params.all()
+        self.client.post(f'/{self.sensory.pk}/etap2/sensoryczne/', {
+            'production_date': '2026-08-10',
+            'sensory-TOTAL_FORMS': str(sensory_params.count()),
+            'sensory-INITIAL_FORMS': str(sensory_params.count()),
+            **{f'sensory-{i}-id': str(sp.pk) for i, sp in enumerate(sensory_params)},
+            **_formset_status_fields('sensory', sensory_params),
+            'next': '1',
+        })
+        for pack in (self.pack1, self.pack2):
+            self.client.get(f'/{pack.pk}/etap2/pakowanie/')
+            pack.refresh_from_db()
+            items = pack.checklist_after.packaging_items.all()
+            _mark_packaging_na(pack)
+            self.client.post(f'/{pack.pk}/etap2/pakowanie/', {
+                'packaging-TOTAL_FORMS': str(items.count()),
+                'packaging-INITIAL_FORMS': str(items.count()),
+                **{f'packaging-{i}-id': str(pi.pk) for i, pi in enumerate(items)},
+                **_formset_status_fields('packaging', items),
+                **_PACKAGING_ALL_NA,
+                'complete': '1',
+            })
+        self.client.post(f'/{self.sensory.pk}/etap3/', {
+            'decision': 'accept',
+            'acceptance_signature': '',
+        })
+        self.sensory.refresh_from_db()
+        self.pack1.refresh_from_db()
+        self.pack2.refresh_from_db()
+        self.assertEqual(self.sensory.status, 'zwolniona')
+        self.assertEqual(self.pack1.status, 'etap2')
+        self.assertEqual(self.pack2.status, 'etap2')
+
+    def test_correction_picker_required_when_multiple_links(self):
+        self._link(self.pack1)
+        self._link(self.pack2)
+        self.sensory.refresh_from_db()
+        sensory_params = self.sensory.checklist_after.sensory_params.all()
+        self.client.post(f'/{self.sensory.pk}/etap2/sensoryczne/', {
+            'production_date': '2026-08-10',
+            'sensory-TOTAL_FORMS': str(sensory_params.count()),
+            'sensory-INITIAL_FORMS': str(sensory_params.count()),
+            **{f'sensory-{i}-id': str(sp.pk) for i, sp in enumerate(sensory_params)},
+            **_formset_status_fields('sensory', sensory_params),
+            'next': '1',
+        })
+        for pack in (self.pack1, self.pack2):
+            self.client.get(f'/{pack.pk}/etap2/pakowanie/')
+            pack.refresh_from_db()
+            items = pack.checklist_after.packaging_items.all()
+            _mark_packaging_na(pack)
+            self.client.post(f'/{pack.pk}/etap2/pakowanie/', {
+                'packaging-TOTAL_FORMS': str(items.count()),
+                'packaging-INITIAL_FORMS': str(items.count()),
+                **{f'packaging-{i}-id': str(pi.pk) for i, pi in enumerate(items)},
+                **_formset_status_fields('packaging', items),
+                **_PACKAGING_ALL_NA,
+                'complete': '1',
+            })
+        resp = self.client.post(f'/{self.sensory.pk}/etap3/', {
+            'decision': 'correction',
+            'correction_comment': 'Zle opakowanie',
+            'correction_return_stage': 'packaging',
+            'acceptance_signature': '',
+        })
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.context['form'].errors.get('correction_packaging_target'))
+
+    def test_correction_picker_resets_only_chosen_packaging(self):
+        self._link(self.pack1)
+        self._link(self.pack2)
+        self.sensory.refresh_from_db()
+        sensory_params = self.sensory.checklist_after.sensory_params.all()
+        self.client.post(f'/{self.sensory.pk}/etap2/sensoryczne/', {
+            'production_date': '2026-08-10',
+            'sensory-TOTAL_FORMS': str(sensory_params.count()),
+            'sensory-INITIAL_FORMS': str(sensory_params.count()),
+            **{f'sensory-{i}-id': str(sp.pk) for i, sp in enumerate(sensory_params)},
+            **_formset_status_fields('sensory', sensory_params),
+            'next': '1',
+        })
+        for pack in (self.pack1, self.pack2):
+            self.client.get(f'/{pack.pk}/etap2/pakowanie/')
+            pack.refresh_from_db()
+            items = pack.checklist_after.packaging_items.all()
+            _mark_packaging_na(pack)
+            self.client.post(f'/{pack.pk}/etap2/pakowanie/', {
+                'packaging-TOTAL_FORMS': str(items.count()),
+                'packaging-INITIAL_FORMS': str(items.count()),
+                **{f'packaging-{i}-id': str(pi.pk) for i, pi in enumerate(items)},
+                **_formset_status_fields('packaging', items),
+                **_PACKAGING_ALL_NA,
+                'complete': '1',
+            })
+        resp = self.client.post(f'/{self.sensory.pk}/etap3/', {
+            'decision': 'correction',
+            'correction_comment': 'Zle opakowanie',
+            'correction_return_stage': 'packaging',
+            'correction_packaging_target': str(self.pack1.pk),
+            'acceptance_signature': '',
+        })
+        self.assertEqual(resp.status_code, 302)
+        self.pack1.refresh_from_db()
+        self.pack2.refresh_from_db()
+        self.assertIsNone(self.pack1.checklist_after.completed_at)
+        self.assertIsNotNone(self.pack2.checklist_after.completed_at)
