@@ -118,8 +118,14 @@ class FirstProduction(models.Model):
     crm_project_nr = models.CharField('CRM Projekt Nr.', max_length=50, blank=True)
 
     # ── Powiązanie sensoryka ↔ pakowanie (produkcje z rozdzielonym zakresem) ──
+    # Kierunek jest teraz asymetryczny: jedna produkcja "tylko pakowanie" ma
+    # zawsze dokładnie jedną powiązaną sensorykę (to pole, ustawiane po jej
+    # stronie), ale jedna sensoryka może mieć wiele powiązanych pakowań (patrz
+    # related_name linked_packaging_set) - jedno zlecenie sensoryczne bywa
+    # pakowane na kilka różnych sposobów/linii. Sensoryka sama NIE ustawia już
+    # tego pola u siebie (patrz link_packaging_production w views.py).
     linked_production = models.ForeignKey(
-        'self', null=True, blank=True, on_delete=models.SET_NULL, related_name='+',
+        'self', null=True, blank=True, on_delete=models.SET_NULL, related_name='linked_packaging_set',
         verbose_name='Powiązana produkcja',
     )
     linked_at = models.DateTimeField('Data powiązania', null=True, blank=True)
@@ -298,7 +304,7 @@ class ChecklistAfter(models.Model):
     sample_end    = models.BooleanField('Próbka – Koniec',   default=False)
     comparison_benchmark = models.BooleanField('Benchmark',         default=False)
     comparison_lab       = models.BooleanField('Próbka laboratoryjna', default=False)
-    comparison_reference = models.BooleanField('Próbka wzorcowa',   default=False)
+    comparison_reference = models.BooleanField('Próbka z testów produkcyjnych', default=False)
     yield_kg    = models.CharField('Uzyskana wydajność kg/h', max_length=50, blank=True)
     yield_takty = models.CharField('Takty', max_length=50, blank=True)
     lab_samples_delivered = models.CharField(
@@ -456,18 +462,12 @@ class PackagingItem(models.Model):
             _archive_production_photo(self.checklist.production, 'product', self.photo)
 
 
-class PackagingCorrection(models.Model):
-    """Rejestr korekt checklisty pakowania (Etap III) - dwie nadrzędne
-    pozycje (zgodność z próbką wzorcową / protokołem analizy, patrz
-    PackagingItem.ITEM_CHOICES) muszą być "tak", zanim reszta checklisty w
-    ogóle się pokaże (patrz _packaging_gate_ok w views.py). Dopóki nie są,
-    można skierować do korekty - każde zgłoszenie to nowy wpis tutaj, a
-    "Korekta wykonana" wysyła mail do zespołu i zamyka wpis. Jeśli problem
-    wróci, proces się powtarza (nowy wpis) - stąd rejestr, nie pojedynczy
-    stan."""
-    checklist = models.ForeignKey(
-        ChecklistAfter, on_delete=models.CASCADE, related_name='packaging_corrections',
-    )
+class CorrectionLogBase(models.Model):
+    """Wspólna baza rejestru korekt (pakowanie/sensoryka) - patrz
+    PackagingCorrection/SensoryCorrection. Każde skierowanie do korekty to
+    nowy wpis; "Korekta wykonana" (z opisem, co faktycznie zostało zrobione)
+    wysyła mail do zespołu i zamyka wpis. Jeśli problem wróci, proces się
+    powtarza (nowy wpis) - stąd rejestr, nie pojedynczy stan."""
     note = models.TextField('Uwagi', blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     created_by = models.ForeignKey(
@@ -477,9 +477,34 @@ class PackagingCorrection(models.Model):
     resolved_by = models.ForeignKey(
         User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+',
     )
+    resolution_note = models.TextField('Co zostało zrobione', blank=True)
 
     class Meta:
+        abstract = True
         ordering = ['-created_at']
+
+
+class PackagingCorrection(CorrectionLogBase):
+    """Rejestr korekt checklisty pakowania (Etap III) - dwie nadrzędne
+    pozycje (zgodność z próbką wzorcową / protokołem analizy, patrz
+    PackagingItem.ITEM_CHOICES) muszą być "tak", zanim reszta checklisty w
+    ogóle się pokaże (patrz _packaging_gate_ok w views.py)."""
+    checklist = models.ForeignKey(
+        ChecklistAfter, on_delete=models.CASCADE, related_name='packaging_corrections',
+    )
+
+
+class SensoryCorrection(CorrectionLogBase):
+    """Rejestr korekt checklisty sensorycznej (Etap III) - jeśli którykolwiek
+    z 7 parametrów (patrz SensoryParam.PARAM_CHOICES) jest "nie", zatwierdzenie
+    jest zablokowane, dopóki korekta nie zostanie oznaczona jako wykonana
+    (patrz _sensory_gate_ok w views.py). W przeciwieństwie do pakowania (gdzie
+    bramką są 2 konkretne pozycje), tu bramką jest KAŻDY wiersz - jeden wspólny
+    przycisk "Skieruj do korekty" zbiera uwagi ze wszystkich pozycji na "nie"
+    naraz w jeden wpis, tak samo jak w pakowaniu."""
+    checklist = models.ForeignKey(
+        ChecklistAfter, on_delete=models.CASCADE, related_name='sensory_corrections',
+    )
 
 
 # ──────────────────────────────────────────────────────────

@@ -64,6 +64,11 @@
             <label class="fw-semibold small d-block mb-1 mt-2">Powrót do etapu *</label>
             {{ form.correction_return_stage }}
             {% if form.correction_return_stage.errors %}<div class="text-danger small">{{ form.correction_return_stage.errors }}</div>{% endif %}
+            {% if form.multiple_packaging_targets %}
+            <label class="fw-semibold small d-block mb-1 mt-2">{{ form.correction_packaging_target.label }} *</label>
+            {{ form.correction_packaging_target }}
+            {% if form.correction_packaging_target.errors %}<div class="text-danger small">{{ form.correction_packaging_target.errors }}</div>{% endif %}
+            {% endif %}
             <div class="form-text small">
               Checklista wybranego etapu zostanie zresetowana, a zespół powiadomiony mailem z tym komentarzem.
             </div>

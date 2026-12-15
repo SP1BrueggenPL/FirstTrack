@@ -617,6 +617,15 @@ class ChecklistAfterAcceptanceForm(forms.ModelForm):
         label='Decyzja',
         widget=forms.RadioSelect(attrs={'class': 'decision-radio', 'id': 'id_decision'}),
     )
+    # Tylko gdy sensoryka ma WIĘCEJ NIŻ JEDNO powiązane pakowanie (patrz
+    # FirstProduction.linked_packaging_set) - SD musi wtedy wskazać, które
+    # konkretnie wraca do korekty (przy jednym/braku - bez zmian, patrz
+    # _linked_target_for_stage w views.py).
+    correction_packaging_target = forms.ModelChoiceField(
+        queryset=FirstProduction.objects.none(), required=False,
+        label='Które powiązane pakowanie wraca do korekty?',
+        widget=forms.Select(attrs={'class': 'form-select form-select-sm'}),
+    )
 
     class Meta:
         model = ChecklistAfter
@@ -643,6 +652,15 @@ class ChecklistAfterAcceptanceForm(forms.ModelForm):
             'photo_4': forms.FileInput(attrs={'class': 'form-control form-control-sm', 'accept': 'image/*'}),
         }
 
+    def __init__(self, *args, production=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.multiple_packaging_targets = None
+        if production is not None and production.is_sensory_only:
+            targets = production.linked_packaging_set.all()
+            if targets.count() > 1:
+                self.multiple_packaging_targets = targets
+                self.fields['correction_packaging_target'].queryset = targets
+
     def clean(self):
         cleaned = super().clean()
         decision = cleaned.get('decision')
@@ -653,6 +671,13 @@ class ChecklistAfterAcceptanceForm(forms.ModelForm):
                 self.add_error('correction_comment', 'Podaj komentarz do korekty.')
             if not cleaned.get('correction_return_stage'):
                 self.add_error('correction_return_stage', 'Wybierz etap powrotu.')
+            if (self.multiple_packaging_targets is not None
+                    and cleaned.get('correction_return_stage') == 'packaging'
+                    and not cleaned.get('correction_packaging_target')):
+                self.add_error(
+                    'correction_packaging_target',
+                    'Ta sensoryka ma kilka powiązanych pakowań - wybierz, które wraca do korekty.',
+                )
         return cleaned
 
 

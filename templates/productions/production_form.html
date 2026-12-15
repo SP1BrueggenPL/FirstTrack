@@ -97,35 +97,41 @@
 
       {% if production and production.is_sensory_only %}
       <hr>
-      <div class="{% if production.linked_production %}border-info{% else %}border-warning{% endif %}" style="border-left:3px solid; padding-left:10px;">
+      <div class="{% if production.linked_packaging_set.all %}border-info{% else %}border-warning{% endif %}" style="border-left:3px solid; padding-left:10px;">
         <label class="form-label fw-semibold small d-block mb-1">
-          <i class="bi bi-box-seam me-1"></i>Pakowanie (powiązane zlecenie)
-          {% if production.linked_production %}<span class="badge bg-info ms-1">Powiązano</span>{% else %}<span class="badge bg-warning text-dark ms-1">Brak powiązania</span>{% endif %}
+          <i class="bi bi-box-seam me-1"></i>Pakowanie (powiązane zlecenia)
+          {% if production.linked_packaging_set.all %}<span class="badge bg-info ms-1">Powiązano ({{ production.linked_packaging_set.all|length }})</span>{% else %}<span class="badge bg-warning text-dark ms-1">Brak powiązania</span>{% endif %}
         </label>
-        {% if production.linked_production %}
-          <p class="small mb-2">
-            Checklista pakowania jest prowadzona w powiązanym zleceniu
-            <a href="{% url 'checklist_after_packaging' production.linked_production.pk %}" class="fw-semibold">
-              {{ production.linked_production.product_name }} (zlecenie {{ production.linked_production.sap_zlecenie|default:"–" }})
-            </a>.
-            Powiązano po numerze zlecenia SAP
-            {% if production.linked_by %}przez {{ production.linked_by.get_full_name }}{% endif %}
-            {% if production.linked_at %}· {{ production.linked_at|date:"d.m.Y H:i" }}{% endif %}.
-          </p>
-          <!-- Formularz "unlink-production-form" jest zadeklarowany poza głównym
-               <form> tego widoku (HTML nie pozwala na zagnieżdżone <form>) -
-               ten przycisk łączy się z nim przez atrybut form=. -->
-          <button type="submit" form="unlink-production-form" class="btn btn-outline-danger btn-sm"
-                  onclick="return confirm('Usunąć powiązanie z pakowaniem?')">
-            <i class="bi bi-link-45deg me-1"></i>Usuń powiązanie
-          </button>
+        {% if production.linked_packaging_set.all %}
+          <ul class="list-unstyled small mb-2">
+          {% for pkg in production.linked_packaging_set.all %}
+            <li class="mb-1">
+              Checklista pakowania jest prowadzona w powiązanym zleceniu
+              <a href="{% url 'checklist_after_packaging' pkg.pk %}" class="fw-semibold">
+                {{ pkg.product_name }} (zlecenie {{ pkg.sap_zlecenie|default:"–" }})
+              </a>.
+              Powiązano po numerze zlecenia SAP
+              {% if pkg.linked_by %}przez {{ pkg.linked_by.get_full_name }}{% endif %}
+              {% if pkg.linked_at %}· {{ pkg.linked_at|date:"d.m.Y H:i" }}{% endif %}.
+              <!-- Formularz "unlink-production-form-{{ pkg.pk }}" jest zadeklarowany
+                   poza głównym <form> tego widoku (HTML nie pozwala na zagnieżdżone
+                   <form>) - ten przycisk łączy się z nim przez atrybut form=. -->
+              <button type="submit" form="unlink-production-form-{{ pkg.pk }}" class="btn btn-outline-danger btn-sm"
+                      onclick="return confirm('Usunąć powiązanie z pakowaniem {{ pkg.product_name }}?')">
+                <i class="bi bi-link-45deg me-1"></i>Usuń powiązanie
+              </button>
+            </li>
+          {% endfor %}
+          </ul>
         {% else %}
           <p class="text-muted small mb-2">
             Ta produkcja nie ma jeszcze powiązanego zlecenia pakowania. Wyszukaj zlecenie
             „tylko pakowanie" po numerze SAP i powiąż je.
           </p>
+        {% endif %}
           {% if link_form %}
           <!-- Jak wyżej - "link-packaging-form" jest poza głównym <form>. -->
+          <p class="text-muted small mb-1">Dodaj kolejne powiązane zlecenie pakowania:</p>
           <div class="d-flex gap-2 align-items-start flex-wrap">
             <div style="min-width:280px">{{ link_form.packaging_production }}</div>
             <button type="submit" form="link-packaging-form" class="btn btn-success btn-sm">
@@ -136,7 +142,6 @@
           <div class="text-muted small mt-2">Brak dostępnych, niepowiązanych zleceń „tylko pakowanie".</div>
           {% endif %}
           {% endif %}
-        {% endif %}
       </div>
       {% endif %}
     </div>
@@ -207,10 +212,12 @@
      tam gdzie trzeba), są zadeklarowane osobno tutaj, a przyciski/pole
      wyboru w karcie "Szczegółowe informacje" łączą się z nimi przez
      atrybut form=. -->
-<form method="post" action="{% url 'unlink_production' production.pk %}" id="unlink-production-form" class="d-none">
+{% for pkg in production.linked_packaging_set.all %}
+<form method="post" action="{% url 'unlink_production' pkg.pk %}" id="unlink-production-form-{{ pkg.pk }}" class="d-none">
   {% csrf_token %}
   <input type="hidden" name="next" value="{% url 'production_edit' production.pk %}">
 </form>
+{% endfor %}
 {% if link_form %}
 <form method="post" action="{% url 'link_packaging_production' production.pk %}" id="link-packaging-form" class="d-none">
   {% csrf_token %}

@@ -27,7 +27,7 @@ from django.contrib.auth.decorators import login_required
 from .models import (
     FirstProduction, ChecklistBefore, ChecklistAfter, PostReleaseChecklist, ProductionPhoto,
     EmailLog, EmailSettings, UserProfile, NotificationRecipient, DEPT_CHOICES, ITEM_STATUS,
-    PackagingItem, PackagingCorrection,
+    PackagingItem, PackagingCorrection, SensoryParam, SensoryCorrection,
 )
 from .forms import (
     FirstProductionForm, SAPImportForm, SAPExcelImportForm,
@@ -561,7 +561,7 @@ def production_edit(request, pk):
             return redirect('production_detail', pk=prod.pk)
 
     link_form = None
-    if prod.is_sensory_only and not prod.linked_production:
+    if prod.is_sensory_only:
         link_form = LinkPackagingForm(production=prod)
         # Formularz łączenia jest zadeklarowany w szablonie poza głównym
         # <form> tej strony (zagnieżdżone <form> są nieprawidłowym HTML-em i
@@ -706,9 +706,12 @@ def production_detail(request, pk):
     # Zdjęcia z akceptacji/pakowania - podgląd w samej aplikacji, nie tylko w
     # mailu i PDF-ie. Dla powiązanej pary sensoryka/pakowanie zbieramy je z
     # obu stron (patrz pdf_views._linked_checklist_data - ten sam pomysł).
+    # Pakowanie ma zawsze dokładnie jedną powiązaną sensorykę (linked_production),
+    # sensoryka może mieć ich wiele (linked_packaging_set) - stąd oba źródła.
     gallery_checklists = [checklist_after]
     if prod.linked_production:
         gallery_checklists.append(getattr(prod.linked_production, 'checklist_after', None))
+    gallery_checklists += [getattr(p, 'checklist_after', None) for p in prod.linked_packaging_set.all()]
     gallery_photos = [
         getattr(ca, field) for ca in gallery_checklists if ca
         for field in ('photo_1', 'photo_2', 'photo_3', 'photo_4') if getattr(ca, field)
@@ -718,6 +721,7 @@ def production_detail(request, pk):
         'production': prod,
         'edit_form': edit_form,
         'checklist_before': checklist_before,
+        'checklist_before_progress': _checklist_before_progress(checklist_before, prod) if checklist_before else None,
         'checklist_after':  checklist_after,
         'checklist_confirmations': confirmations,
         'etap2_ready': _etap2_fully_done(prod),
@@ -808,6 +812,20 @@ CHECKLIST_BEFORE_STATUS_FIELDS = [
     'collective_label_status', 'date_format_status', 'bom_set_status',
     'ean_etykieta_status', 'ean_karton_status', 'etykieta_umk_status', 'additional_samples_status',
 ]
+
+
+def _checklist_before_progress(cb, prod=None):
+    """Ile pozycji checklisty przed produkcją ma już jakąkolwiek odpowiedź
+    (Tak/Nie/Nie dotyczy) na ile w ogóle istnieje - pokazywane w panelu
+    szczegółów produkcji jako "X/Y zatwierdzonych" zamiast pojedynczych
+    wartości pól (patrz production_detail.html). Linia pakująca liczy się do
+    Y tak samo jak w _checklist_before_fully_filled, mimo że żyje na
+    FirstProduction, nie na cb."""
+    total = len(CHECKLIST_BEFORE_STATUS_FIELDS) + 1
+    filled = sum(1 for f in CHECKLIST_BEFORE_STATUS_FIELDS if getattr(cb, f, ''))
+    if prod is not None and prod.packaging_line:
+        filled += 1
+    return filled, total
 
 
 def _checklist_before_fully_filled(cb, prod=None):
@@ -975,15 +993,20 @@ def _get_or_create_checklist_after(prod):
 
 
 def _etap2_fully_done(prod):
-    """Dla powiązanej pary sensoryka/pakowanie Etap II jest ukończony tylko
-    wtedy, gdy checklista OBU stron jest zamknięta - to w praktyce jedna
-    produkcja, więc nie można przejść do Etapu III jednej strony, gdy druga
-    wciąż czeka na swoją checklistę."""
+    """Dla powiązanej sensoryki i WSZYSTKICH jej powiązanych pakowań (patrz
+    linked_packaging_set - jedna sensoryka może mieć ich wiele) Etap II jest
+    ukończony tylko wtedy, gdy checklista każdej ze stron jest zamknięta -
+    nie można przejść do Etapu III jednej strony, gdy którakolwiek inna wciąż
+    czeka na swoją checklistę."""
     ca = getattr(prod, 'checklist_after', None)
     if not ca or not ca.completed_at:
         return False
     if prod.linked_production:
         linked_ca = getattr(prod.linked_production, 'checklist_after', None)
+        if not linked_ca or not linked_ca.completed_at:
+            return False
+    for linked in prod.linked_packaging_set.all():
+        linked_ca = getattr(linked, 'checklist_after', None)
         if not linked_ca or not linked_ca.completed_at:
             return False
     return True
@@ -1040,6 +1063,15 @@ PACKAGING_GATE_ITEMS = ('zgodny_wzorcowa', 'zgodny_protokol')
 
 def _packaging_gate_ok(status_by_item):
     return all(status_by_item.get(key) == 'tak' for key in PACKAGING_GATE_ITEMS)
+
+
+def _sensory_gate_ok(status_by_param):
+    """Checklista sensoryczna nie ma odpowiednika 2 nadrzędnych pozycji
+    pakowania - wszystkie 7 parametrów (patrz SensoryParam.PARAM_CHOICES) są
+    równorzędne, więc bramką jest KAŻDY z nich. "Nie dotyczy" jest legalną
+    odpowiedzią końcową (w przeciwieństwie do pakowania, gdzie bramką są 2
+    zawsze-wymagane pozycje), więc blokuje tylko jawne "nie"."""
+    return all(status != 'nie' for status in status_by_param.values())
 
 
 def _stage_sig_fields(prod, role_defs):
@@ -1245,6 +1277,26 @@ def checklist_after_sensory(request, pk):
     instance = _get_or_create_checklist_after(prod)
     sensory_locked = bool(instance.sensory_completed_at)
 
+    # Oznaczenie korekty jako wykonanej - niezależna akcja, dostępna nawet
+    # gdy sensoryka jest już zablokowana (patrz niżej), tak samo jak w
+    # pakowaniu (patrz checklist_after_packaging).
+    if request.method == 'POST' and 'resolve_correction' in request.POST:
+        correction = get_object_or_404(
+            SensoryCorrection, pk=request.POST['resolve_correction'], checklist=instance,
+        )
+        if not correction.resolved_at:
+            resolution_note = request.POST.get('resolution_note', '').strip()
+            if not resolution_note:
+                messages.error(request, 'Podaj, co zostało zrobione, żeby oznaczyć korektę jako wykonaną.')
+                return redirect('checklist_after_sensory', pk=pk)
+            correction.resolution_note = resolution_note
+            correction.resolved_at = timezone.now()
+            correction.resolved_by = request.user
+            correction.save(update_fields=['resolution_note', 'resolved_at', 'resolved_by'])
+            _notify_safely(_send_sensory_correction_resolved_email, prod, correction, request.user)
+            messages.success(request, 'Korekta oznaczona jako wykonana - wysłano mail do zespołu.')
+        return redirect('checklist_after_sensory', pk=pk)
+
     if request.method == 'POST' and sensory_locked:
         messages.error(
             request,
@@ -1280,9 +1332,38 @@ def checklist_after_sensory(request, pk):
         if form.is_valid() and sensory_fs.is_valid():
             ca = form.save(commit=False)
             ca.production = prod
+            status_by_param = {f.instance.param: f.cleaned_data.get('status') for f in sensory_fs.forms}
+            gate_ok = _sensory_gate_ok(status_by_param)
             ca.save()
             sensory_fs.save()
             _apply_team_selection(prod, form, _SENSORY_TEAM_FIELDS)
+
+            if 'send_to_correction' in request.POST:
+                if gate_ok:
+                    messages.info(request, 'Żaden parametr nie jest na "Nie" - nie trzeba kierować do korekty.')
+                else:
+                    uwagi_by_param = {f.instance.param: f.cleaned_data.get('uwagi') for f in sensory_fs.forms}
+                    param_labels = dict(SensoryParam.PARAM_CHOICES)
+                    nie_params = [key for key, status in status_by_param.items() if status == 'nie']
+                    note = '\n'.join(
+                        f'{param_labels[key]}: {uwagi_by_param.get(key) or "(brak uwag)"}'
+                        for key in nie_params
+                    )
+                    SensoryCorrection.objects.create(checklist=instance, created_by=request.user, note=note)
+                    messages.warning(
+                        request,
+                        'Produkcja skierowana do korekty - po naprawieniu kliknij "Korekta wykonana" '
+                        'w rejestrze uwag powyżej.',
+                    )
+                return redirect('checklist_after_sensory', pk=pk)
+
+            if 'next' in request.POST and not gate_ok:
+                messages.error(
+                    request,
+                    'Zatwierdzenie jest możliwe dopiero po poprawieniu parametrów oznaczonych "Nie" '
+                    '(albo skierowaniu produkcji do korekty, jeśli potrzeba czasu na poprawę).',
+                )
+                return redirect('checklist_after_sensory', pk=pk)
             if 'next' in request.POST and not all(p.status for p in instance.sensory_params.all()):
                 messages.error(
                     request,
@@ -1314,7 +1395,7 @@ def checklist_after_sensory(request, pk):
             _disable_all_fields(f)
 
     link_form = None
-    if prod.is_sensory_only and not prod.linked_production:
+    if prod.is_sensory_only:
         link_form = LinkPackagingForm(production=prod)
 
     return render(request, 'productions/checklist_after_sensory.html', {
@@ -1329,6 +1410,8 @@ def checklist_after_sensory(request, pk):
         'sl_field': _sl_photo_field(prod),
         'link_form': link_form,
         'requirements': _checklist_before_requirements(getattr(prod, 'checklist_before', None)),
+        'gate_ok': _sensory_gate_ok({sp.param: sp.status for sp in instance.sensory_params.all()}),
+        'corrections': instance.sensory_corrections.all(),
         'step': 1,
     })
 
@@ -1384,7 +1467,12 @@ def _copy_shared_production_data(source, target):
 @require_POST
 def link_packaging_production(request, pk):
     """Powiąż produkcję "tylko sensoryka" ze zleceniem "tylko pakowanie" po
-    numerze zlecenia SAP - checklisty obu stron stają się widoczne wzajemnie."""
+    numerze zlecenia SAP - checklisty obu stron stają się widoczne wzajemnie.
+    Jedna sensoryka może mieć wiele powiązanych pakowań (patrz
+    FirstProduction.linked_packaging_set) - to pakowanie zawsze wskazuje
+    dokładnie jedną sensorykę, więc tylko ono zapisuje linked_production/
+    linked_at/linked_by; sensoryka sama tych pól u siebie nie ustawia, co
+    pozwala jej mieć ich wiele naraz bez utraty wcześniejszych powiązań."""
     prod = get_object_or_404(FirstProduction, pk=pk)
     if not prod.is_sensory_only:
         messages.error(request, 'Powiązanie pakowni jest dostępne tylko dla produkcji „tylko sensoryka".')
@@ -1393,13 +1481,8 @@ def link_packaging_production(request, pk):
     form = LinkPackagingForm(request.POST, production=prod)
     if form.is_valid():
         packaging_prod = form.cleaned_data['packaging_production']
-        now = timezone.now()
-        prod.linked_production = packaging_prod
-        prod.linked_at = now
-        prod.linked_by = request.user
-        prod.save(update_fields=['linked_production', 'linked_at', 'linked_by'])
         packaging_prod.linked_production = prod
-        packaging_prod.linked_at = now
+        packaging_prod.linked_at = timezone.now()
         packaging_prod.linked_by = request.user
         packaging_prod.save(update_fields=['linked_production', 'linked_at', 'linked_by'])
         _copy_shared_production_data(prod, packaging_prod)
@@ -1417,17 +1500,17 @@ def link_packaging_production(request, pk):
 @login_required
 @require_POST
 def unlink_production(request, pk):
+    """pk to zawsze produkcja "tylko pakowanie" (linked_production żyje po
+    jej stronie, patrz link_packaging_production) - wywoływane zarówno z jej
+    własnej strony, jak i z listy powiązanych pakowań na stronie sensoryki
+    (patrz checklist_after_sensory.html/production_form.html)."""
     prod = get_object_or_404(FirstProduction, pk=pk)
-    other = prod.linked_production
-    if other:
-        FirstProduction.objects.filter(pk=other.pk).update(
-            linked_production=None, linked_at=None, linked_by=None)
     prod.linked_production = None
     prod.linked_at = None
     prod.linked_by = None
     prod.save(update_fields=['linked_production', 'linked_at', 'linked_by'])
     messages.success(request, 'Powiązanie zostało usunięte.')
-    default_view = 'checklist_after_sensory' if prod.is_sensory_only else 'checklist_after_packaging'
+    default_view = 'checklist_after_packaging' if prod.is_packaging_only else 'checklist_after_sensory'
     return _link_redirect_target(request, prod, default_view)
 
 
@@ -1451,16 +1534,21 @@ def checklist_after_packaging(request, pk):
     # dotyczy samej checklisty), dostępna nawet gdy pakowanie jest już
     # zablokowane (patrz niżej).
     if request.method == 'POST' and 'resolve_correction' in request.POST:
+        next_url = request.POST.get('next', '')
         correction = get_object_or_404(
             PackagingCorrection, pk=request.POST['resolve_correction'], checklist=instance,
         )
         if not correction.resolved_at:
+            resolution_note = request.POST.get('resolution_note', '').strip()
+            if not resolution_note:
+                messages.error(request, 'Podaj, co zostało zrobione, żeby oznaczyć korektę jako wykonaną.')
+                return redirect(f"{reverse('checklist_after_packaging', args=[pk])}{'?next=' + next_url if next_url else ''}")
+            correction.resolution_note = resolution_note
             correction.resolved_at = timezone.now()
             correction.resolved_by = request.user
-            correction.save(update_fields=['resolved_at', 'resolved_by'])
+            correction.save(update_fields=['resolution_note', 'resolved_at', 'resolved_by'])
             _notify_safely(_send_packaging_correction_resolved_email, prod, correction, request.user)
             messages.success(request, 'Korekta oznaczona jako wykonana - wysłano mail do zespołu.')
-        next_url = request.POST.get('next', '')
         return redirect(f"{reverse('checklist_after_packaging', args=[pk])}{'?next=' + next_url if next_url else ''}")
 
     if request.method == 'POST' and packaging_locked:
@@ -1613,9 +1701,18 @@ def _linked_target_for_stage(prod, stage):
     albo pakowania) fizycznie żyją na tej z dwóch produkcji, która faktycznie
     go wykonuje - dla produkcji "tylko sensoryka" to parametry sensoryczne są
     u niej, ale pozycje pakowania są u powiązanej produkcji "tylko
-    pakowanie" (i odwrotnie). Zwraca właściwą produkcję do zresetowania."""
-    if stage == 'packaging' and prod.is_sensory_only and prod.linked_production:
-        return prod.linked_production
+    pakowanie" (i odwrotnie). Zwraca właściwą produkcję do zresetowania.
+
+    Sensoryka może mieć wiele powiązanych pakowań (patrz linked_packaging_set) -
+    gdy jest ich więcej niż jedno, wywołujący musi sam wskazać, które (patrz
+    ChecklistAfterAcceptanceForm.correction_packaging_target w forms.py oraz
+    release_production w tym pliku) - tu obsługiwany jest tylko jednoznaczny
+    przypadek (brak albo dokładnie jedno powiązane pakowanie)."""
+    if stage == 'packaging' and prod.is_sensory_only:
+        targets = prod.linked_packaging_set.all()
+        if targets.count() == 1:
+            return targets.first()
+        return prod
     if stage == 'sensory' and prod.is_packaging_only and prod.linked_production:
         return prod.linked_production
     return prod
@@ -1657,10 +1754,10 @@ def release_production(request, pk):
             'dla powiązanej pary sensoryka/pakowanie obu stron.',
         )
         return redirect('production_detail', pk=pk)
-    form = ChecklistAfterAcceptanceForm(instance=instance)
+    form = ChecklistAfterAcceptanceForm(instance=instance, production=prod)
 
     if request.method == 'POST':
-        form = ChecklistAfterAcceptanceForm(request.POST, request.FILES, instance=instance)
+        form = ChecklistAfterAcceptanceForm(request.POST, request.FILES, instance=instance, production=prod)
         if form.is_valid():
             ca = form.save(commit=False)
             ca.production = prod
@@ -1669,7 +1766,9 @@ def release_production(request, pk):
             if decision == 'correction':
                 ca.final_acceptance = False
                 stage = ca.correction_return_stage
-                reset_prod = _linked_target_for_stage(prod, stage)
+                picked_target = form.cleaned_data.get('correction_packaging_target')
+                reset_prod = picked_target if (stage == 'packaging' and picked_target) \
+                    else _linked_target_for_stage(prod, stage)
                 reset_ca = _get_or_create_checklist_after(reset_prod)
                 if stage == 'sensory':
                     reset_ca.sensory_params.all().update(status='', uwagi='', korekta='', kto='', kiedy='')
@@ -2348,6 +2447,35 @@ def _send_packaging_correction_resolved_email(prod, correction, user):
         '',
         'Zgłoszony problem:',
         correction.note or '–',
+        '',
+        'Co zostało zrobione:',
+        correction.resolution_note or '–',
+        '',
+        f'Wykonanie zgłosił: {user.get_full_name() or user.username}',
+        '',
+        '-- FirstTrack, H. & J. Brüggen KG --',
+    ])
+    _send_and_log(prod, subject, body, recipients)
+
+
+def _send_sensory_correction_resolved_email(prod, correction, user):
+    """Checklista sensoryczna (Etap III) - po oznaczeniu korekty (parametr(y)
+    oznaczone "nie") jako wykonanej, informuje zespół, że problem został
+    naprawiony i można to zweryfikować (patrz SensoryCorrection,
+    checklist_after_sensory)."""
+    recipients = _production_team_recipients(prod)
+    if not recipients:
+        return
+    subject = f'[FirstTrack] Korekta wykonana (sensoryka) – {prod.product_name}'
+    body = '\n'.join([
+        f'Korekta zgłoszona podczas checklisty sensorycznej dla produkcji „{prod.product_name}" '
+        f'(zlecenie SAP {prod.sap_zlecenie or "–"}) została oznaczona jako wykonana - można zweryfikować.',
+        '',
+        'Zgłoszony problem:',
+        correction.note or '–',
+        '',
+        'Co zostało zrobione:',
+        correction.resolution_note or '–',
         '',
         f'Wykonanie zgłosił: {user.get_full_name() or user.username}',
         '',
