@@ -717,6 +717,19 @@ def production_detail(request, pk):
         for field in ('photo_1', 'photo_2', 'photo_3', 'photo_4') if getattr(ca, field)
     ]
 
+    # Produkcje powiązane, których checklista Etapu III jeszcze nie jest
+    # ukończona - pakowanie ma zawsze jedną powiązaną sensorykę, sensoryka
+    # może mieć ich wiele (patrz linked_packaging_set), stąd oba źródła.
+    pending_linked = []
+    if prod.linked_production:
+        linked_ca = getattr(prod.linked_production, 'checklist_after', None)
+        if not linked_ca or not linked_ca.completed_at:
+            pending_linked.append(prod.linked_production)
+    for pkg in prod.linked_packaging_set.all():
+        pkg_ca = getattr(pkg, 'checklist_after', None)
+        if not pkg_ca or not pkg_ca.completed_at:
+            pending_linked.append(pkg)
+
     return render(request, 'productions/production_detail.html', {
         'production': prod,
         'edit_form': edit_form,
@@ -724,6 +737,7 @@ def production_detail(request, pk):
         'checklist_before_progress': _checklist_before_progress(checklist_before, prod) if checklist_before else None,
         'checklist_after':  checklist_after,
         'checklist_confirmations': confirmations,
+        'pending_linked_productions': pending_linked,
         'etap2_ready': _etap2_fully_done(prod),
         'can_release': _can_release(request.user),
         'can_confirm_production_date': _can_confirm_production_date(request.user),
