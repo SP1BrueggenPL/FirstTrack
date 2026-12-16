@@ -71,13 +71,13 @@
           </label>
           {{ form.data_produkcji }}
         </div>
-        <div class="col-md-2">
+        <div class="col-md-2" id="typ-produkcji-wrap">
           <label class="form-label fw-semibold small">
             Typ A/B{% if form.typ_produkcji.field.required %} *{% endif %}
           </label>
           {{ form.typ_produkcji }}
         </div>
-        <div class="col-md-3">
+        <div class="col-md-3" id="layout-wrap">
           <label class="form-label fw-semibold small">
             Layout{% if form.layout.field.required %} *{% endif %}
           </label>
@@ -231,11 +231,19 @@
 <script>
 // Numer FERT jest istotny tylko dla produkcji "tylko pakowanie" (pole
 // pozostaje widoczne dla każdego zakresu, tu tylko chowamy je dla innych).
-const scopeSelect = document.getElementById('id_scope');
-const fertWrap    = document.getElementById('fert-number-wrap');
+// Typ A/B i Layout dotyczą linii produkcyjnej/pakowania - dla "tylko
+// sensoryka" nie ma ich czym uzupełnić, więc są ukrywane (pola są i tak
+// opcjonalne - blank=True - więc ukrycie nie blokuje zapisu formularza).
+const scopeSelect   = document.getElementById('id_scope');
+const fertWrap      = document.getElementById('fert-number-wrap');
+const typWrap       = document.getElementById('typ-produkcji-wrap');
+const layoutWrap    = document.getElementById('layout-wrap');
 function toggleScopeFields() {
   if (!scopeSelect) return;
   if (fertWrap) fertWrap.style.display = (scopeSelect.value === 'packaging') ? '' : 'none';
+  const hideTypLayout = scopeSelect.value === 'sensory';
+  if (typWrap) typWrap.style.display = hideTypLayout ? 'none' : '';
+  if (layoutWrap) layoutWrap.style.display = hideTypLayout ? 'none' : '';
 }
 if (scopeSelect) {
   scopeSelect.addEventListener('change', toggleScopeFields);

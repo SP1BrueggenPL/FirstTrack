@@ -4298,3 +4298,29 @@ class MultiplePackagingLinksTests(TestCase):
         self.pack2.refresh_from_db()
         self.assertIsNone(self.pack1.checklist_after.completed_at)
         self.assertIsNotNone(self.pack2.checklist_after.completed_at)
+
+
+class ScopeHidesTypAndLayoutFieldsTests(TestCase):
+    """Typ A/B i Layout dotyczą linii produkcyjnej/pakowania - dla "tylko
+    sensoryka" nie ma ich czym uzupełnić, więc formularz je ukrywa (JS,
+    oparte na polu Zakres produkcji) - pola zostają opcjonalne (blank=True),
+    więc ukrycie nie blokuje zapisu."""
+
+    def setUp(self):
+        self.sd = _make_user('scopehidesd', 'SD')
+        self.client.force_login(self.sd)
+
+    def test_edit_form_has_wrappers_and_hide_logic_for_scope_sensory(self):
+        resp = self.client.get('/nowa/')
+        self.assertContains(resp, 'id="typ-produkcji-wrap"')
+        self.assertContains(resp, 'id="layout-wrap"')
+        self.assertContains(resp, "scopeSelect.value === 'sensory'")
+
+    def test_sensory_production_saves_without_typ_or_layout(self):
+        resp = self.client.post('/nowa/', {
+            'sap_zlecenie': '1', 'product_name': 'X', 'scope': 'sensory', 'zmiany': '2 zmiany',
+        })
+        self.assertEqual(resp.status_code, 302, resp.context['form'].errors if resp.status_code == 200 else None)
+        prod = FirstProduction.objects.get(sap_zlecenie='1')
+        self.assertEqual(prod.typ_produkcji, '')
+        self.assertEqual(prod.layout, '')
