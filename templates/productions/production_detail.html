@@ -285,10 +285,13 @@
           <a href="{% url 'checklist_after_packaging' production.pk %}" class="btn btn-outline-primary btn-sm">
             <i class="bi bi-box me-1"></i>Pakowanie
           </a>
-          {% elif production.linked_production %}
-          <a href="{% url 'checklist_after_packaging' production.linked_production.pk %}?next={% url 'production_detail' production.pk %}" class="btn btn-outline-secondary btn-sm">
-            <i class="bi bi-box-arrow-up-right me-1"></i>Pakowanie (powiązane zlecenie)
-          </a>
+          {% else %}
+            {% for pkg in production.linked_packaging_set.all %}
+            <a href="{% url 'checklist_after_packaging' pkg.pk %}?next={% url 'production_detail' production.pk %}" class="btn btn-outline-secondary btn-sm">
+              <i class="bi bi-box-arrow-up-right me-1"></i>
+              {% if production.linked_packaging_set.all|length > 1 %}Pakowanie - {{ pkg.product_name }}{% else %}Pakowanie (powiązane zlecenie){% endif %}
+            </a>
+            {% endfor %}
           {% endif %}
           {% if checklist_after %}
           <a href="{% url 'pdf_etap2' production.pk %}" class="btn btn-outline-secondary btn-sm" target="_blank">
@@ -340,11 +343,13 @@
                 <i class="bi bi-file-earmark-pdf me-1"></i>PDF
               </a>
             </div>
-          {% elif checklist_after and checklist_after.completed_at and production.linked_production %}
+          {% elif checklist_after and checklist_after.completed_at and pending_linked_productions %}
             <div class="alert alert-secondary py-2 small mb-0">
               <i class="bi bi-lock me-1"></i>Ta strona ma ukończony Etap III - czeka na ukończenie checklisty
-              powiązanego zlecenia
-              <a href="{% url 'production_detail' production.linked_production.pk %}">{{ production.linked_production.product_name }}</a>.
+              powiązanych zleceń:
+              {% for linked in pending_linked_productions %}
+                <a href="{% url 'production_detail' linked.pk %}">{{ linked.product_name }}</a>{% if not forloop.last %}, {% endif %}
+              {% endfor %}.
             </div>
           {% else %}
             <div class="alert alert-secondary py-2 small mb-0">

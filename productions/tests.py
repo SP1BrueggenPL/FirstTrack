@@ -4151,6 +4151,24 @@ class MultiplePackagingLinksTests(TestCase):
         self.assertContains(resp, 'Pack1')
         self.assertContains(resp, 'Pack2')
 
+    def test_production_detail_toolbar_links_to_each_packaging_not_just_first(self):
+        # Zgłoszony bug: przycisk "Pakowanie (powiązane zlecenie)" na stronie
+        # szczegółów produkcji sensorycznej pokazywał tylko pierwsze
+        # powiązanie zamiast listy wszystkich.
+        self._link(self.pack1)
+        self._link(self.pack2)
+        resp = self.client.get(f'/{self.sensory.pk}/')
+        self.assertContains(resp, f'/{self.pack1.pk}/etap2/pakowanie/')
+        self.assertContains(resp, f'/{self.pack2.pk}/etap2/pakowanie/')
+        self.assertContains(resp, 'Pakowanie - Pack1')
+        self.assertContains(resp, 'Pakowanie - Pack2')
+
+    def test_production_detail_toolbar_single_link_keeps_old_label(self):
+        self._link(self.pack1)
+        resp = self.client.get(f'/{self.sensory.pk}/')
+        self.assertContains(resp, 'Pakowanie (powiązane zlecenie)')
+        self.assertNotContains(resp, 'Pakowanie - Pack1')
+
     def test_etap2_ready_requires_all_linked_packagings_done(self):
         from .views import _etap2_fully_done
         self._link(self.pack1)
